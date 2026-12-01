@@ -1,8 +1,27 @@
 import { Router } from "express";
-import { getMyTrips } from "../controllers/tripController.js";
+import {
+  createTrip,
+  estimateTrip,
+  getMyTrips,
+  getTripById,
+  updateTrip,
+  deleteTrip,
+  getTripCities,
+} from "../controllers/tripController.js";
 import { protect } from "../middleware/auth.js";
 
 const router = Router();
-router.get("/", protect, getMyTrips);
+router.use(protect);
+
+router.post("/estimate", estimateTrip); // live cost preview on the Plan a trip form
+router.post("/", createTrip);
+router.get("/", getMyTrips);
+
+// FR-07 x FR-12 — the cities this trip covers, so Hotels and Attractions
+// stop listing the whole country.
+router.get("/:id/cities", getTripCities);
+router.get("/:id", getTripById);
+router.patch("/:id", updateTrip);
+router.delete("/:id", deleteTrip);
 
 export default router;

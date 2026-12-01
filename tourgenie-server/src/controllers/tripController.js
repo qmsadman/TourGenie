@@ -1,9 +1,542 @@
 import Trip from "../models/Trip.js";
+import Destination from "../models/Destination.js";
+import Country from "../models/Country.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
+import { findTripForUser, resolveTrip, EDIT, VIEW, OWN } from "../services/tripAccess.js";
+import { toBdt, normalizeCode } from "../utils/currency.js";
+import { estimateTripBudget, resolveBudgetTier, verdictFor } from "../services/budgetEstimator.js";
 
+const DESTINATION_FIELDS = "name country country_code timezone currency pricing_currency nearest_airport type";
+const MAX_TRIP_DAYS = 60;
+const MAX_TRAVELERS = 20;
+const MAX_TRIP_TITLE = 80;
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function badRequest(message, details) {
+  const error = new Error(message);
+  error.status = 400;
+  if (details) error.details = details;
+  return error;
+}
+
+async function resolveDestination({ id, name, required = false }) {
+  let destination = null;
+  if (id) destination = await Destination.findOne({ _id: id, is_active: true });
+  if (!destination && name?.trim()) {
+    const exact = new RegExp(`^${escapeRegex(name.trim())}$`, "i");
+    destination = await Destination.findOne({ is_active: true, $or: [{ name: exact }, { aliases: exact }] });
+  }
+  if (!destination && required) {
+    throw badRequest(`Unsupported destination: ${name || id || "not provided"}`);
+  }
+  return destination;
+}
+
+// ── getting to the destination ───────────────────────────────────────
+// The journey in and out will be priced from the seeded bus, train and
+// flight fares once those catalogues are in. Until then it is reported as
+// unknown rather than quietly costed at zero, and the form says so.
+
+/** What it costs to reach the trip and come home, per passenger one way. */
+async function resolveTravelFare({ origin, arrivalCity }) {
+  if (!origin || !arrivalCity) return { fare: null, mode: "", needs_airfare: false, known: false };
+  if (String(origin._id) === String(arrivalCity._id)) {
+    return { fare: 0, mode: "none", needs_airfare: false, known: true };
+  }
+  const international = (origin.country_code || "") !== (arrivalCity.country_code || "");
+  return { fare: null, mode: international ? "flight" : "", needs_airfare: international, known: false };
+}
+
+// ── the trip's name ────────────────────────────────────────────────
+// Travelers plan more than one trip to the same city, and "Cox's Bazar"
+// twice over tells them nothing apart. The form now offers a name; when it
+// is left blank the trip still gets one, generated from what was filled in.
+
+/** undefined = not supplied (leave alone); "" = blank (fall back to auto). */
+function parseTripTitle(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const title = String(raw).replace(/\s+/g, " ").trim();
+  if (title.length > MAX_TRIP_TITLE) {
+    throw badRequest(`Trip name can't be longer than ${MAX_TRIP_TITLE} characters`);
+  }
+  return title;
+}
+
+/** "4 days in Cox's Bazar" — never empty, so a trip always has a name. */
+function autoTripTitle(days, destination) {
+  const place = (destination || "").trim();
+  if (!Number.isFinite(Number(days)) || Number(days) < 1) {
+    return place ? `Trip to ${place}` : "Untitled trip";
+  }
+  const count = Number(days);
+  const span = `${count} day${count > 1 ? "s" : ""}`;
+  return place ? `${span} in ${place}` : `A ${span} trip`;
+}
+
+function allowedTripFields(body) {
+  return {
+    title: parseTripTitle(body.title),
+    interests: body.interests,
+    transport_preference: body.transport_preference,
+    hotel_preference: body.hotel_preference,
+    food_preference: body.food_preference,
+    notes: body.notes,
+    selected_flight: body.selected_flight,
+    must_visit_attraction_ids: body.must_visit_attraction_ids,
+  };
+}
+
+// ── input validation ─────────────────────────────────────────────────
+// The form used to post whatever its inputs happened to hold: a blank
+// travellers box arrived as 0 and surfaced as a raw mongoose validation
+// error, and a reversed date range quietly became a one-day trip that
+// poisoned every per-day cost. Each value is checked here with a message a
+// traveler can act on.
+
+function parseTripDates(body) {
+  const start = new Date(body.start_date);
+  const end = new Date(body.end_date);
+  if (!body.start_date || Number.isNaN(start.getTime())) throw badRequest("A valid start date is required");
+  if (!body.end_date || Number.isNaN(end.getTime())) throw badRequest("A valid end date is required");
+  if (end < start) throw badRequest("End date must be on or after the start date");
+  const days = Math.max(1, Math.round((end - start) / 86400000) + 1);
+  if (days > MAX_TRIP_DAYS) throw badRequest(`Trips longer than ${MAX_TRIP_DAYS} days can't be planned in one go`);
+  return { start, end, days };
+}
+
+function parseTravelers(body) {
+  const travelers = Number(body.travelers);
+  if (!Number.isInteger(travelers) || travelers < 1) {
+    throw badRequest("Number of travelers must be a whole number of at least 1");
+  }
+  if (travelers > MAX_TRAVELERS) {
+    throw badRequest(`Groups larger than ${MAX_TRAVELERS} need to be planned as separate trips`);
+  }
+  return travelers;
+}
+
+// Budget is stored in BDT whatever the traveler typed it in, so a USD figure
+// can never be summed against BDT hotel and activity costs.
+async function parseBudget(body, { optional = false } = {}) {
+  const raw = body.budget;
+  const missing = raw === undefined || raw === null || raw === "";
+  if (missing && optional) {
+    // The estimate endpoint is useful before a budget has been typed —
+    // that is how the form suggests one in the first place.
+    return {
+      budget: null,
+      budget_input: null,
+      budget_currency: normalizeCode(body.budget_currency),
+      budget_includes_flights: body.budget_includes_flights !== false,
+    };
+  }
+  if (missing) throw badRequest("Budget is required");
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw badRequest("Budget must be a number");
+  if (value <= 0) throw badRequest("Budget must be greater than zero");
+
+  const currency = normalizeCode(body.budget_currency);
+  const { amount, converted } = await toBdt(value, currency);
+  if (!converted && currency !== "BDT") throw badRequest(`Unsupported budget currency: ${currency}`);
+
+  return {
+    budget: Math.round(amount),
+    budget_input: value,
+    budget_currency: currency,
+    budget_includes_flights: body.budget_includes_flights !== false,
+  };
+}
+
+// A country-level trip ("Thailand", not one city) needs at least two active
+// destinations for the AI to actually route between — otherwise it's just a
+// worse version of picking the one city directly.
+async function resolveCountryTrip(countryCode) {
+  const country = await Country.findOne({ code: String(countryCode).toUpperCase(), is_active: true });
+  if (!country) throw badRequest(`Unsupported country: ${countryCode}`);
+  const cities = await Destination.find({ country_code: country.code, is_active: true }).sort({ popularity: -1 });
+  if (cities.length < 2) {
+    throw badRequest(`${country.name} doesn't have multiple cities set up for a country-wide trip yet`);
+  }
+  return { country, cities };
+}
+
+// Roughly the cities the AI will end up choosing for a country trip — a new
+// city about every three days, gateway city always included. Costing against
+// these is much closer than costing against the country's whole catalogue.
+function likelyCitiesForCountryTrip(cities, entryCity, days) {
+  const wanted = Math.min(cities.length, Math.max(1, Math.ceil(days / 3)));
+  const picked = [entryCity];
+  for (const city of cities) {
+    if (picked.length >= wanted) break;
+    if (String(city._id) !== String(entryCity._id)) picked.push(city);
+  }
+  return picked;
+}
+
+/**
+ * Everything both trip creation and the live estimate need: validated
+ * inputs, the destination(s) being costed, and the resulting BDT estimate.
+ */
+async function buildTripPlan(body, { budgetOptional = false, user = null } = {}) {
+  const { start, end, days } = parseTripDates(body);
+  const travelers = parseTravelers(body);
+  const budget = await parseBudget(body, { optional: budgetOptional });
+  const tier = resolveBudgetTier(body);
+
+  const origin = await resolveDestination({
+    id: body.origin_destination_id,
+    name: body.origin || user?.city,
+  });
+
+  let scope;
+  if (body.country_code) {
+    const { country, cities } = await resolveCountryTrip(body.country_code);
+    const entryCity = cities.find((c) => c.name === country.capital) || cities[0];
+    // Cities the traveler explicitly picked on the form. Only names that are
+    // real destinations in this country survive — both the cost estimate and
+    // the AI planner honour the picks instead of guessing.
+    const wanted = Array.isArray(body.preferred_cities) ? body.preferred_cities : [];
+    const preferredCities = wanted
+      .map((name) => cities.find((c) => c.name.toLowerCase() === String(name).trim().toLowerCase()))
+      .filter(Boolean);
+    scope = {
+      multi_city: true,
+      country,
+      cities,
+      entryCity,
+      preferredCities,
+      label: country.name,
+      costDestinations: preferredCities.length
+        ? preferredCities
+        : likelyCitiesForCountryTrip(cities, entryCity, days),
+      pricingCurrency: country.pricing_currency || "BDT",
+    };
+  } else {
+    const destination = await resolveDestination({
+      id: body.destination_id,
+      name: body.destination,
+      required: true,
+    });
+    // A trip that starts and ends in the same place isn't a trip — it used to
+    // be accepted and then priced with a zero-length journey.
+    if (origin && String(origin._id) === String(destination._id)) {
+      throw badRequest(`You're already in ${destination.name} — pick a different destination.`);
+    }
+    scope = {
+      multi_city: false,
+      destination,
+      label: destination.name,
+      costDestinations: [destination],
+      pricingCurrency: destination.pricing_currency || "BDT",
+    };
+  }
+
+  // Where the traveler physically arrives: the gateway city on a country
+  // trip, the destination itself otherwise.
+  const arrivalCity = scope.multi_city ? scope.entryCity : scope.destination;
+  const travel = await resolveTravelFare({ origin, arrivalCity });
+
+  // Only charge the journey against the budget when the traveler said the
+  // budget is meant to cover it — that checkbox now changes the number it
+  // sits next to instead of being decorative.
+  const fareInBudget = budget.budget_includes_flights ? travel.fare : null;
+
+  const estimate = await estimateTripBudget({
+    destinations: scope.costDestinations,
+    days,
+    travelers,
+    tier,
+    transportFare: fareInBudget,
+  });
+
+  return {
+    dates: { start, end, days },
+    travelers,
+    budget,
+    tier,
+    origin,
+    scope,
+    travel: {
+      ...travel,
+      // Airfare is missing from the figure above: either we have no fare for
+      // this hop, or the traveler said their budget doesn't cover it.
+      counted: fareInBudget != null,
+      excluded_from_estimate: travel.needs_airfare && budget.budget_includes_flights,
+    },
+    estimate,
+    verdict: budget.budget == null ? "unknown" : verdictFor(budget.budget, estimate),
+  };
+}
+
+function assertBudgetIsPlannable(plan) {
+  if (plan.budget.budget == null) return;
+  if (!plan.estimate.has_benchmark) return;
+  if (plan.budget.budget >= plan.estimate.minimum_total) return;
+  const { days } = plan.dates;
+  const people = `${plan.travelers} traveler${plan.travelers > 1 ? "s" : ""}`;
+  throw badRequest(
+    `A ${days}-day trip to ${plan.scope.label} for ${people} needs at least ` +
+      `BDT ${plan.estimate.minimum_total.toLocaleString("en-US")} just for beds, food and local transport — ` +
+      `BDT ${plan.budget.budget.toLocaleString("en-US")} won't cover it.`,
+    { estimate: plan.estimate, verdict: "below_minimum" }
+  );
+}
+
+// POST /api/trips/estimate — what the trip costs, without creating anything.
+// Drives the live figure under the budget field on the Plan a trip form.
+export const estimateTrip = asyncHandler(async (req, res) => {
+  const plan = await buildTripPlan(req.body, { budgetOptional: true, user: req.user });
+  res.json({
+    estimate: plan.estimate,
+    verdict: plan.verdict,
+    budget_bdt: plan.budget.budget,
+    budget_currency: plan.budget.budget_currency,
+    budget_tier: plan.tier,
+    destination: plan.scope.label,
+    cities_costed: plan.scope.costDestinations.map((c) => c.name),
+    // What getting there costs, and whether it is inside the figure above.
+    travel: plan.travel,
+  });
+});
+
+// FR-03 — Trip Creation
+export const createTrip = asyncHandler(async (req, res) => {
+  const plan = await buildTripPlan(req.body, { user: req.user });
+  assertBudgetIsPlannable(plan);
+
+  const origin = plan.origin;
+
+  const common = {
+    ...allowedTripFields(req.body),
+    ...plan.budget,
+    travelers: plan.travelers,
+    start_date: plan.dates.start,
+    end_date: plan.dates.end,
+    budget_tier: plan.tier,
+    // FR-09 — the split is computed up front, so the Budget page has real
+    // numbers to show before the AI itinerary has ever run.
+    budget_breakdown: plan.estimate.lines,
+    estimated_total: plan.estimate.estimated_total,
+    user_id: req.user._id,
+    origin: origin?.name || req.body.origin || req.user.city || "",
+    origin_destination_id: origin?._id || null,
+    status: "draft",
+  };
+
+  // A blank name is not an error — it just means the trip is named for us.
+  if (!common.title) common.title = autoTripTitle(plan.dates.days, plan.scope.label);
+
+  if (plan.scope.multi_city) {
+    const trip = await Trip.create({
+      ...common,
+      destination: plan.scope.country.name,
+      destination_id: null,
+      multi_city: true,
+      country_code: plan.scope.country.code,
+      entry_city: plan.scope.entryCity.name,
+      preferred_cities: plan.scope.preferredCities.map((c) => c.name),
+      currency: plan.scope.pricingCurrency,
+    });
+    return res.status(201).json({ trip, estimate: plan.estimate, verdict: plan.verdict });
+  }
+
+  const trip = await Trip.create({
+    ...common,
+    destination: plan.scope.destination.name,
+    destination_id: plan.scope.destination._id,
+    currency: plan.scope.pricingCurrency,
+  });
+  res.status(201).json({ trip, estimate: plan.estimate, verdict: plan.verdict });
+});
+
+// List the logged-in traveler's trips (Dashboard / My Trips). Each carries
+// the role its reader holds, so the dashboard can tell an owned trip from a
+// shared one once sharing exists.
 export const getMyTrips = asyncHandler(async (req, res) => {
   const trips = await Trip.find({ user_id: req.user._id })
-    .sort({ start_date: 1, created_at: -1 })
+    .populate("origin_destination_id", DESTINATION_FIELDS)
+    .populate("destination_id", DESTINATION_FIELDS)
+    .sort({ created_at: -1 })
     .lean();
-  res.json({ trips });
+
+  res.json({
+    trips: trips.map((trip) => ({ ...trip, owner: null, shared: false, role: OWN })),
+  });
+});
+
+export const getTripById = asyncHandler(async (req, res) => {
+  const { trip, role } = await resolveTrip(req.params.id, req.user._id, {
+    level: VIEW,
+    populate: [
+      ["origin_destination_id", DESTINATION_FIELDS],
+      ["destination_id", DESTINATION_FIELDS],
+    ],
+  });
+  if (!trip) return res.status(404).json({ message: "Trip not found" });
+  // The reader's role rides along so the page can render itself read-only
+  // rather than offering buttons the API will refuse.
+  res.json({ trip, role, shared: role !== OWN });
+});
+
+// Anything that moves the cost model — dates, party size, tier, budget — has
+// to re-run the breakdown, otherwise the stored split describes a trip that
+// no longer exists.
+const COST_FIELDS = [
+  "start_date",
+  "end_date",
+  "travelers",
+  "budget",
+  "budget_currency",
+  "budget_tier",
+  "hotel_preference",
+  "budget_includes_flights",
+  "preferred_cities", // which cities a country trip visits moves the cost model too
+  // The journey in and out is priced into the breakdown now, so moving the
+  // starting point changes the total.
+  "origin",
+  "origin_destination_id",
+];
+
+export const updateTrip = asyncHandler(async (req, res) => {
+  const existing = await findTripForUser(req.params.id, req.user._id, { level: EDIT });
+  if (!existing) return res.status(404).json({ message: "Trip not found" });
+
+  const updates = Object.fromEntries(
+    Object.entries(allowedTripFields(req.body)).filter(([, value]) => value !== undefined),
+  );
+
+  // Clearing the name hands it back to the generator rather than leaving
+  // the trip nameless everywhere it is listed.
+  if (updates.title === "") {
+    updates.title = autoTripTitle(existing.duration_days, existing.destination);
+  }
+
+  if (req.body.destination_id || req.body.destination) {
+    const destination = await resolveDestination({
+      id: req.body.destination_id,
+      name: req.body.destination,
+      required: true,
+    });
+    updates.destination = destination.name;
+    updates.destination_id = destination._id;
+    updates.currency = destination.pricing_currency || "BDT";
+  }
+  if (req.body.origin_destination_id || req.body.origin) {
+    const origin = await resolveDestination({
+      id: req.body.origin_destination_id,
+      name: req.body.origin,
+      required: Boolean(req.body.origin_destination_id),
+    });
+    updates.origin = origin?.name || req.body.origin;
+    updates.origin_destination_id = origin?._id || null;
+  }
+  if (req.body.budget_includes_flights !== undefined) {
+    updates.budget_includes_flights = req.body.budget_includes_flights !== false;
+  }
+
+  // Dates and travellers are only accepted through the cost re-run below, so
+  // they get the same validation trip creation does.
+  if (COST_FIELDS.some((field) => req.body[field] !== undefined)) {
+    const merged = {
+      start_date: req.body.start_date ?? existing.start_date,
+      end_date: req.body.end_date ?? existing.end_date,
+      travelers: req.body.travelers ?? existing.travelers,
+      // budget_input is what the traveler typed; falling back to the stored
+      // BDT figure keeps trips created before this field existed working.
+      budget: req.body.budget ?? existing.budget_input ?? existing.budget,
+      budget_currency: req.body.budget_currency ?? existing.budget_currency,
+      budget_tier: req.body.budget_tier ?? existing.budget_tier,
+      hotel_preference: req.body.hotel_preference ?? existing.hotel_preference,
+      budget_includes_flights: updates.budget_includes_flights ?? existing.budget_includes_flights,
+      destination_id: updates.destination_id ?? existing.destination_id,
+      destination: updates.destination ?? existing.destination,
+      // The journey in and out is part of the cost now, so the re-run needs
+      // to know where the traveler is starting from.
+      origin_destination_id: updates.origin_destination_id ?? existing.origin_destination_id,
+      origin: updates.origin ?? existing.origin,
+      ...(existing.multi_city
+        ? {
+            country_code: existing.country_code,
+            preferred_cities: req.body.preferred_cities ?? existing.preferred_cities,
+          }
+        : {}),
+    };
+    const plan = await buildTripPlan(merged, { user: req.user });
+    assertBudgetIsPlannable(plan);
+    Object.assign(updates, plan.budget, {
+      travelers: plan.travelers,
+      start_date: plan.dates.start,
+      end_date: plan.dates.end,
+      budget_tier: plan.tier,
+      budget_breakdown: plan.estimate.lines,
+      estimated_total: plan.estimate.estimated_total,
+    });
+    if (existing.multi_city) {
+      updates.preferred_cities = (plan.scope.preferredCities || []).map((c) => c.name);
+    }
+  }
+
+  // Access was settled above; this addresses the same document by id.
+  const trip = await Trip.findByIdAndUpdate(existing._id, updates, { new: true, runValidators: true });
+  if (!trip) return res.status(404).json({ message: "Trip not found" });
+  res.json({ trip });
+});
+
+// Deleting is the owner's alone, whatever an editor has been given.
+export const deleteTrip = asyncHandler(async (req, res) => {
+  const trip = await findTripForUser(req.params.id, req.user._id, { level: OWN });
+  if (!trip) return res.status(404).json({ message: "Trip not found" });
+  await Trip.findByIdAndDelete(trip._id);
+  res.json({ message: "Trip deleted" });
+});
+
+// FR-07 × FR-12 — which cities this trip actually covers.
+//
+// `preferred_cities` was written by the Plan form and then read by nothing:
+// the Hotels and Attractions pages each derived their own city list from the
+// whole country, so a Phuket + Chiang Mai trip offered Bangkok hotels. The
+// rule lives here rather than in two pages so it stays the rule the planner
+// narrows its own candidate pool with (loadAttractionContext).
+//
+// `all_cities` rides along so the pages can offer "show every city in the
+// country" — a traveller may well want a hotel somewhere they didn't pick.
+export const getTripCities = asyncHandler(async (req, res) => {
+  const trip = await findTripForUser(req.params.id, req.user._id, {
+    level: VIEW,
+    populate: [["destination_id", DESTINATION_FIELDS]],
+  });
+  if (!trip) return res.status(404).json({ message: "Trip not found" });
+
+  // A single-destination trip has one city and nothing to show all of.
+  if (!trip.multi_city || !trip.country_code) {
+    const only = [trip.destination_id?.name || trip.destination].filter(Boolean);
+    return res.json({
+      cities: only,
+      all_cities: only,
+      filtered: false,
+      source: "destination",
+      country: trip.destination_id?.country || "",
+    });
+  }
+
+  const [country, catalogue] = await Promise.all([
+    Country.findOne({ code: trip.country_code }).lean(),
+    Destination.find({ country_code: trip.country_code, is_active: true }).sort({ popularity: -1 }).select("name").lean(),
+  ]);
+  const allCities = catalogue.map((c) => c.name);
+  const byName = new Map(catalogue.map((c) => [c.name.toLowerCase(), c.name]));
+  const answer = (cities, source, filtered) =>
+    res.json({ cities, all_cities: allCities, filtered, source, country: country?.name || trip.destination });
+
+  // The traveller's own picks win. They are stored as names, so one that has
+  // since left the catalogue is dropped rather than offered as a dead tab.
+  const preferred = (trip.preferred_cities || [])
+    .map((name) => byName.get(String(name).trim().toLowerCase()))
+    .filter(Boolean);
+  if (preferred.length) return answer(preferred, "preferred", preferred.length < allCities.length);
+
+  return answer(allCities, "country", false);
 });
