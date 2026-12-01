@@ -1,8 +1,20 @@
 import Country from "../models/Country.js";
 import InterestTag from "../models/InterestTag.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
+import { loadRates } from "../utils/currency.js";
 
 // Public reference data the client needs before anyone has signed in.
+
+// The currencies a budget can be entered in, and what one unit is worth in
+// BDT.
+export const getCurrencies = asyncHandler(async (req, res) => {
+  const rates = await loadRates();
+  const currencies = Object.entries(rates)
+    .map(([code, meta]) => ({ code, ...meta }))
+    // BDT first — it's the storage currency and the default in the form.
+    .sort((a, b) => (a.code === "BDT" ? -1 : b.code === "BDT" ? 1 : a.code.localeCompare(b.code)));
+  res.json({ base: "BDT", currencies });
+});
 
 // The country picker on the register form. Core countries (the ones with a
 // full destination catalogue) come first.

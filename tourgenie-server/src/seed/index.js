@@ -17,9 +17,12 @@ import Destination from "../models/Destination.js";
 import InterestTag from "../models/InterestTag.js";
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
+import CostBenchmark from "../models/CostBenchmark.js";
+import ExchangeRate from "../models/ExchangeRate.js";
+import ExpenseCategory from "../models/ExpenseCategory.js";
 import { countries } from "./data/countries.js";
 import { destinations } from "./data/catalog.js";
-import { interestTags } from "./data/reference.js";
+import { buildCostBenchmarks, exchangeRates, expenseCategories, interestTags } from "./data/reference.js";
 import { validateCatalog } from "./validateCatalog.js";
 
 const args = new Set(process.argv.slice(2));
@@ -73,6 +76,31 @@ async function seedCatalog() {
   console.log(`Countries:      ${countries.length} (${countryCount} written)`);
   console.log(`Interest tags:  ${interestTags.length} (${tagCount} written)`);
   console.log(`Destinations:   ${destinations.length} (${destinationCount} written)`);
+
+  // What trip estimates are priced with: a per-person daily cost for each
+  // destination at three tiers, the budget categories, and exchange rates.
+  const seeded = await Destination.find({ slug: { $in: destinations.map((d) => d.slug) } }).lean();
+  const benchmarks = seeded.flatMap((d) =>
+    buildCostBenchmarks(d).map(({ destination_slug, ...b }) => ({ ...b, destination_id: d._id })),
+  );
+  if (benchmarks.length) {
+    await CostBenchmark.bulkWrite(
+      benchmarks.map((b) => ({
+        updateOne: {
+          filter: { destination_id: b.destination_id, tier: b.tier },
+          update: { $set: b },
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    );
+  }
+  const categoryCount = await upsertAll(ExpenseCategory, expenseCategories, "code");
+  const rateCount = await upsertAll(ExchangeRate, exchangeRates, "currency");
+
+  console.log(`Cost benchmarks: ${benchmarks.length} (3 tiers per destination)`);
+  console.log(`Expense categories: ${expenseCategories.length} (${categoryCount} written)`);
+  console.log(`Exchange rates: ${exchangeRates.length} (${rateCount} written)`);
 }
 
 async function seedDemo() {
