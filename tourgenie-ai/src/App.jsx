@@ -4,6 +4,7 @@ import Destinations from "./pages/Destinations";
 import ForgotPassword from "./pages/ForgotPassword";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
+import PlanTrip from "./pages/PlanTrip";
 import Register from "./pages/Register";
 import ProtectedRoute from "./components/ProtectedRoute";
 
@@ -20,6 +21,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/plan"
+          element={
+            <ProtectedRoute>
+              <PlanTrip />
             </ProtectedRoute>
           }
         />

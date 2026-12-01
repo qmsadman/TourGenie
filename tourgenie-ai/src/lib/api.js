@@ -103,6 +103,15 @@ export const authApi = {
 
 export const tripsApi = {
   list: () => request("/trips"),
+  create: (payload) => request("/trips", { method: "POST", body: payload }),
+  // What a trip would cost, without creating it — powers the live figure
+  // under the budget field on the Plan a trip form.
+  estimate: (payload) => request("/trips/estimate", { method: "POST", body: payload }),
+  get: (id) => request(`/trips/${id}`),
+  update: (id, payload) => request(`/trips/${id}`, { method: "PATCH", body: payload }),
+  remove: (id) => request(`/trips/${id}`, { method: "DELETE" }),
+  // The cities this trip covers — the traveller's picks where they made any.
+  cities: (id) => request(`/trips/${id}/cities`),
 };
 
 function toQuery(params = {}) {
@@ -122,5 +131,6 @@ export const destinationsApi = {
 
 export const referenceApi = {
   countries: () => request("/reference/countries", { auth: false }),
+  currencies: () => request("/reference/currencies", { auth: false }),
   interestTags: () => request("/reference/interest-tags", { auth: false }),
 };
