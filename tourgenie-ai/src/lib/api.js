@@ -127,6 +127,8 @@ function toQuery(params = {}) {
 export const destinationsApi = {
   list: (params) => request(`/destinations${toQuery(params)}`, { auth: false }),
   get: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}`, { auth: false }),
+  // FR-11 — the twelve monthly climate normals and a best-time summary.
+  climate: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}/climate`, { auth: false }),
 };
 
 export const referenceApi = {
@@ -144,4 +146,20 @@ export const expenseApi = {
   update: (tripId, expenseId, payload) =>
     request(`/trips/${tripId}/expenses/${expenseId}`, { method: "PATCH", body: payload }),
   remove: (tripId, expenseId) => request(`/trips/${tripId}/expenses/${expenseId}`, { method: "DELETE" }),
+};
+
+// FR-11 — the forecast for each day of a trip.
+export const weatherApi = {
+  trip: (tripId) => request(`/trips/${tripId}/weather`),
+};
+
+// FR-05 — the chat assistant.
+export const chatApi = {
+  quickActions: () => request("/chat/quick-actions"),
+  session: (tripId) => request(`/chat/session${toQuery({ trip_id: tripId })}`),
+  send: (message, tripId, sessionId) =>
+    request("/chat/messages", {
+      method: "POST",
+      body: { message, trip_id: tripId || undefined, session_id: sessionId || undefined },
+    }),
 };
