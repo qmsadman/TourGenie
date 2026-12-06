@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
+import ClimateNormal from "../models/ClimateNormal.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 function escapeRegex(value) {
@@ -54,3 +55,79 @@ export const getDestination = asyncHandler(async (req, res) => {
   if (!destination) return res.status(404).json({ message: "Destination not found" });
   res.json({ destination });
 });
+
+// ── Best time to visit ───────────────────────────────────────────────
+// The 12 monthly climate normals for one destination, plus a compact
+// summary the UI can render without doing the reasoning itself. This is
+// described climate, not a forecast — it answers "when should I go", which
+// is a different question from "what will the weather be on the 14th".
+export const getDestinationClimate = asyncHandler(async (req, res) => {
+  const value = req.params.idOrSlug;
+  const query = mongoose.isValidObjectId(value) ? { _id: value } : { slug: value.toLowerCase() };
+  const destination = await Destination.findOne({ ...query, is_active: true })
+    .select("slug name country country_code best_months peak_season")
+    .lean();
+  if (!destination) return res.status(404).json({ message: "Destination not found" });
+
+  const months = await ClimateNormal.find({ destination_id: destination._id })
+    .sort({ month: 1 })
+    .lean();
+
+  res.json({ destination, months, summary: climateSummary(months, destination) });
+});
+
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// Turns 12 rows into the three things a traveller actually wants: when to
+// go, when not to, and why.
+function climateSummary(months, destination) {
+  if (months.length === 0) return null;
+
+  const good = months.filter((m) => m.is_good_for_travel);
+  const wettest = months.reduce((a, b) => (b.rain_mm > a.rain_mm ? b : a));
+  const hottest = months.reduce((a, b) => (b.temp_max_c > a.temp_max_c ? b : a));
+  const coolest = months.reduce((a, b) => (b.temp_min_c < a.temp_min_c ? b : a));
+
+  return {
+    best_months: good.map((m) => m.month),
+    best_months_label: formatMonthRanges(good.map((m) => m.month)),
+    avoid_months: months.filter((m) => !m.is_good_for_travel).map((m) => m.month),
+    peak_season: destination.peak_season || "",
+    wettest: { month: wettest.month, label: MONTH_ABBR[wettest.month - 1], rain_mm: wettest.rain_mm },
+    hottest: { month: hottest.month, label: MONTH_ABBR[hottest.month - 1], temp_c: hottest.temp_max_c },
+    coolest: { month: coolest.month, label: MONTH_ABBR[coolest.month - 1], temp_c: coolest.temp_min_c },
+    // The advice for the month the traveller is reading this in.
+    current_month_advice: months[new Date().getUTCMonth()]?.travel_advice || "",
+  };
+}
+
+// [11,12,1,2] -> "Nov – Feb". Wrapping the year is the normal case here, so
+// the ranges are computed on the circle rather than the number line.
+function formatMonthRanges(monthNumbers) {
+  if (monthNumbers.length === 0) return "No consistently good months";
+  if (monthNumbers.length === 12) return "Year-round";
+
+  const present = new Set(monthNumbers);
+  // Start at a month whose predecessor is absent, so a wrapped run isn't split.
+  let start = monthNumbers.find((m) => !present.has(m === 1 ? 12 : m - 1));
+  if (start === undefined) start = monthNumbers[0];
+
+  const ranges = [];
+  let runStart = null;
+  let previous = null;
+  for (let step = 0; step < 12; step++) {
+    const month = ((start - 1 + step) % 12) + 1;
+    if (present.has(month)) {
+      if (runStart === null) runStart = month;
+      previous = month;
+    } else if (runStart !== null) {
+      ranges.push([runStart, previous]);
+      runStart = null;
+    }
+  }
+  if (runStart !== null) ranges.push([runStart, previous]);
+
+  return ranges
+    .map(([a, b]) => (a === b ? MONTH_ABBR[a - 1] : `${MONTH_ABBR[a - 1]} – ${MONTH_ABBR[b - 1]}`))
+    .join(", ");
+}
