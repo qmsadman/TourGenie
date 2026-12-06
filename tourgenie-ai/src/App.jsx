@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import Budget from "./pages/Budget";
+import Chat from "./pages/Chat";
 import Dashboard from "./pages/Dashboard";
 import Destinations from "./pages/Destinations";
 import ForgotPassword from "./pages/ForgotPassword";
@@ -7,6 +8,7 @@ import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import PlanTrip from "./pages/PlanTrip";
 import Register from "./pages/Register";
+import Weather from "./pages/Weather";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 export default function App() {
@@ -46,6 +48,22 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Budget />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/weather"
+          element={
+            <ProtectedRoute>
+              <Weather />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/chat"
+          element={
+            <ProtectedRoute>
+              <Chat />
             </ProtectedRoute>
           }
         />

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Search, X, Landmark, Building2, CalendarRange, TriangleAlert, Wallet,
-  Waves, Mountain, Trees, Plane,
+  Waves, Mountain, Trees, Plane, ChevronDown,
 } from "lucide-react";
 import AppShell from "../components/AppShell";
+import BestTimeStrip from "../components/BestTimeStrip";
 import { destinationsApi } from "../lib/api";
 
 // Browse the destination catalogue: search by name, alias, tag or country,
@@ -64,6 +65,9 @@ export default function Destinations() {
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState("");
   const [type, setType] = useState("");
+  // The one card whose month-by-month climate is open. Fetched on demand, so
+  // the page doesn't ask for 25 climate tables up front.
+  const [climateFor, setClimateFor] = useState(null);
 
   useEffect(() => {
     destinationsApi
@@ -213,8 +217,19 @@ export default function Destinations() {
                   )}
                 </div>
 
-                {season && (
-                  <p className="mt-2 text-2xs text-ink-500">Best time: {season}</p>
+                <button
+                  type="button"
+                  onClick={() => setClimateFor(climateFor === d.slug ? null : d.slug)}
+                  aria-expanded={climateFor === d.slug}
+                  className="mt-2 inline-flex items-center gap-1 text-2xs text-ink-500 hover:text-teal-dark"
+                >
+                  Best time: {season || "see the months"}
+                  <ChevronDown className={`w-3 h-3 transition-transform ${climateFor === d.slug ? "rotate-180" : ""}`} />
+                </button>
+                {climateFor === d.slug && (
+                  <div className="mt-2">
+                    <BestTimeStrip slug={d.slug} compact />
+                  </div>
                 )}
 
                 {d.tags?.length > 0 && (

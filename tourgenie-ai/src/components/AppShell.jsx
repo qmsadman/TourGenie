@@ -1,11 +1,14 @@
 import { Link, NavLink } from "react-router-dom";
 import { Compass, LogOut } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import ChatDock from "./ChatDock";
 
 const NAV_LINKS = [
   { to: "/dashboard", label: "Dashboard" },
   { to: "/plan", label: "Plan a trip" },
   { to: "/budget", label: "Budget" },
+  { to: "/weather", label: "Weather" },
+  { to: "/chat", label: "Assistant" },
   { to: "/destinations", label: "Destinations" },
 ];
 
@@ -16,12 +19,13 @@ export default function AppShell({ title, subtitle, children }) {
     <div className="min-h-screen bg-paper text-ink-900">
       <header className="border-b border-sand bg-surface">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
-            <Link to="/" className="flex items-center gap-2 font-display text-lg">
+          <div className="flex items-center gap-6 min-w-0">
+            <Link to="/" className="flex items-center gap-2 font-display text-lg shrink-0">
               <Compass className="w-5 h-5 text-teal-dark" />
               TourGenie <span className="text-sunset">AI</span>
             </Link>
-            <nav className="flex items-center gap-4">
+            {/* Scrolls sideways on a narrow screen rather than wrapping the header. */}
+            <nav className="flex items-center gap-4 min-w-0 overflow-x-auto whitespace-nowrap">
               {NAV_LINKS.map((link) => (
                 <NavLink
                   key={link.to}
@@ -35,8 +39,8 @@ export default function AppShell({ title, subtitle, children }) {
               ))}
             </nav>
           </div>
-          <div className="flex items-center gap-4">
-            <span className="hidden sm:inline text-sm text-ink-600">{user?.name}</span>
+          <div className="flex items-center gap-4 shrink-0">
+            <span className="hidden lg:inline text-sm text-ink-600">{user?.name}</span>
             <button
               type="button"
               onClick={logout}
@@ -54,6 +58,8 @@ export default function AppShell({ title, subtitle, children }) {
         </div>
         {children}
       </main>
+      {/* The assistant, one tap away on every signed-in page. */}
+      {user && <ChatDock />}
     </div>
   );
 }
