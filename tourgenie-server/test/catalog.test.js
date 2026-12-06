@@ -54,6 +54,9 @@ before(async () => {
 });
 
 after(async () => {
+  // Index builds run in the background; dropping before they finish lets them
+  // recreate the database afterwards.
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
   server?.close();
