@@ -145,7 +145,7 @@ export const chatIntents = [
   },
   {
     code: "ask_budget", label: "Budget question", priority: 67,
-    patterns: ["how much (will|does|is)", "what('s| is) the (total|budget|cost)", "can i afford", "cost breakdown", "am i over budget"],
+    patterns: ["how much (will|does|is)", "what('s| is) the (total|budget|cost)", "can i afford", "cost breakdown", "am i over budget", "my (budget|spending|expenses)", "budget (left|remaining|status|looking)", "how much (have i|did i|i've) (spent|spend)"],
     keywords: ["cost", "budget", "afford", "total", "price", "expensive", "money"],
     response_template:
       "Your {{destination}} trip is estimated at ৳{{total_cost}} against a budget of ৳{{budget}}. The breakdown by category is on the Budget page, split across transport, hotel, food, attractions, shopping and contingency. Expenses you log during the trip are tracked against this estimate.",

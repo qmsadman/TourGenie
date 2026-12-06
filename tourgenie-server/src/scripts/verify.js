@@ -13,6 +13,10 @@ import { connectDB } from "../config/db.js";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
 import InterestTag from "../models/InterestTag.js";
+import ExpenseCategory from "../models/ExpenseCategory.js";
+import ChatIntent from "../models/ChatIntent.js";
+import WeatherForecast from "../models/WeatherForecast.js";
+import ClimateNormal from "../models/ClimateNormal.js";
 import { CORE_COUNTRIES } from "../seed/validateCatalog.js";
 
 const results = [];
@@ -64,6 +68,39 @@ async function run() {
   }).limit(3).lean();
   check("—", "Destinations near Dhaka ($near)", nearDhaka.length > 0,
     nearDhaka.map((d) => d.name).join(", ") || "none");
+
+  // ── FR-09: expense categories ──
+  const categories = await ExpenseCategory.find({ is_active: true }).sort({ sort_order: 1 }).lean();
+  const shareSum = categories.reduce((sum, c) => sum + (c.default_budget_share || 0), 0);
+  check("FR-09", "Expense categories and colours",
+    categories.length > 0 && categories.every((c) => c.color) && Math.abs(shareSum - 1) < 0.001,
+    `${categories.length} categories, shares sum to ${shareSum.toFixed(2)}`);
+
+  // ── FR-05: chat intents ──
+  const quickActions = await ChatIntent.find({ is_quick_action: true, is_active: true })
+    .sort({ quick_action_order: 1 }).lean();
+  check("FR-05", "Chat quick actions", quickActions.length === 4,
+    quickActions.map((i) => i.quick_action_label).join(", ") || "none");
+  const fallback = await ChatIntent.exists({ code: "fallback", is_active: true });
+  check("FR-05", "Fallback intent", Boolean(fallback), fallback ? "present" : "missing");
+
+  // ── FR-11: weather ──
+  const cox = await Destination.findOne({ slug: "coxs-bazar" }).lean();
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const week = cox
+    ? await WeatherForecast.find({ destination_id: cox._id, date: { $gte: today } }).sort({ date: 1 }).limit(7).lean()
+    : [];
+  check("FR-11", "7-day forecast for Cox's Bazar", week.length === 7,
+    week.map((d) => d.condition).join(", ") || "none");
+  const normals = cox ? await ClimateNormal.countDocuments({ destination_id: cox._id }) : 0;
+  check("FR-11", "Monthly climate normals (fallback)", normals === 12, `${normals} months`);
+  const withoutWeather = await Destination.countDocuments({
+    is_active: true,
+    _id: { $nin: await ClimateNormal.distinct("destination_id") },
+  });
+  check("FR-11", "Every destination has climate data", withoutWeather === 0,
+    withoutWeather ? `${withoutWeather} missing` : "all covered");
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed.\n`);

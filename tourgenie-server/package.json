@@ -10,6 +10,7 @@
     "seed": "node src/seed/index.js",
     "seed:catalog": "node src/seed/index.js --catalog-only",
     "seed:demo": "node src/seed/index.js --demo-only",
+    "seed:weather": "node src/seed/index.js --weather-only",
     "seed:validate": "node src/seed/validateCatalog.js",
     "db:verify": "node src/scripts/verify.js",
     "test": "node --test test/*.test.js"

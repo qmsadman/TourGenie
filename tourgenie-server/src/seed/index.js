@@ -8,6 +8,7 @@
 // Flags:
 //   --catalog-only   reference data only, no demo account or trip
 //   --demo-only      demo account and trip only
+//   --weather-only   refresh the climate normals and the forecast window only
 import "dotenv/config";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
@@ -20,6 +21,11 @@ import Trip from "../models/Trip.js";
 import CostBenchmark from "../models/CostBenchmark.js";
 import ExchangeRate from "../models/ExchangeRate.js";
 import ExpenseCategory from "../models/ExpenseCategory.js";
+import ClimateNormal from "../models/ClimateNormal.js";
+import WeatherForecast from "../models/WeatherForecast.js";
+import ChatIntent from "../models/ChatIntent.js";
+import { chatIntents } from "./data/chatIntents.js";
+import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
 import { countries } from "./data/countries.js";
 import { destinations } from "./data/catalog.js";
 import { buildCostBenchmarks, exchangeRates, expenseCategories, interestTags } from "./data/reference.js";
@@ -28,6 +34,11 @@ import { validateCatalog } from "./validateCatalog.js";
 const args = new Set(process.argv.slice(2));
 const catalogOnly = args.has("--catalog-only");
 const demoOnly = args.has("--demo-only");
+const weatherOnly = args.has("--weather-only");
+
+// How far ahead the generated forecast reaches. Trips planned beyond it fall
+// back to the monthly climate normals.
+const FORECAST_DAYS = 180;
 
 const demoEmail = "moontashir@tourgenie.ai";
 const demoPassword = "Traveler123!";
@@ -101,6 +112,40 @@ async function seedCatalog() {
   console.log(`Cost benchmarks: ${benchmarks.length} (3 tiers per destination)`);
   console.log(`Expense categories: ${expenseCategories.length} (${categoryCount} written)`);
   console.log(`Exchange rates: ${exchangeRates.length} (${rateCount} written)`);
+
+  // FR-05 — the chat assistant's intents and quick-action chips.
+  const intentCount = await upsertAll(ChatIntent, chatIntents, "code");
+  console.log(`Chat intents:   ${chatIntents.length} (${intentCount} written)`);
+
+  await seedWeather();
+}
+
+// FR-11 — monthly climate normals per destination, and a rolling daily
+// forecast window generated from them. Deterministic, so a reseed gives the
+// same weather for the same dates.
+async function seedWeather() {
+  const seeded = await Destination.find({ is_active: true }).lean();
+  const normals = seeded.flatMap((d) => buildClimateNormals(d));
+  const forecasts = seeded.flatMap((d) => buildDailyForecasts(d, { days: FORECAST_DAYS }));
+
+  const upsert = (Model, rows, keyOf) =>
+    rows.length
+      ? Model.bulkWrite(
+          rows.map((row) => ({ updateOne: { filter: keyOf(row), update: { $set: row }, upsert: true } })),
+          { ordered: false },
+        )
+      : null;
+  await upsert(ClimateNormal, normals, (n) => ({ destination_id: n.destination_id, month: n.month }));
+  await upsert(WeatherForecast, forecasts, (f) => ({ destination_id: f.destination_id, date: f.date }));
+
+  // Days that have slipped into the past are no use to anyone planning a trip.
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const { deletedCount } = await WeatherForecast.deleteMany({ date: { $lt: today } });
+  await Promise.all([ClimateNormal.syncIndexes(), WeatherForecast.syncIndexes()]);
+
+  console.log(`Climate normals: ${normals.length} (12 months for ${normals.length / 12} destinations)`);
+  console.log(`Forecast days:  ${forecasts.length} (${FORECAST_DAYS} days ahead, ${deletedCount} past days removed)`);
 }
 
 async function seedDemo() {
@@ -148,8 +193,11 @@ async function seedDemo() {
 
 try {
   await connectDB();
-  if (!demoOnly) await seedCatalog();
-  if (!catalogOnly) await seedDemo();
+  if (weatherOnly) await seedWeather();
+  else {
+    if (!demoOnly) await seedCatalog();
+    if (!catalogOnly) await seedDemo();
+  }
   console.log("Seed complete.");
 } catch (error) {
   console.error("Could not seed the database:", error.message);
