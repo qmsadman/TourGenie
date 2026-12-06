@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import Budget from "./pages/Budget";
 import Dashboard from "./pages/Dashboard";
 import Destinations from "./pages/Destinations";
 import ForgotPassword from "./pages/ForgotPassword";
@@ -37,6 +38,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Destinations />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/budget"
+          element={
+            <ProtectedRoute>
+              <Budget />
             </ProtectedRoute>
           }
         />

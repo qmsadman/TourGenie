@@ -133,4 +133,15 @@ export const referenceApi = {
   countries: () => request("/reference/countries", { auth: false }),
   currencies: () => request("/reference/currencies", { auth: false }),
   interestTags: () => request("/reference/interest-tags", { auth: false }),
+  expenseCategories: () => request("/reference/expense-categories", { auth: false }),
+};
+
+// FR-09 / FR-10 — a trip's budget and the expenses logged against it.
+export const expenseApi = {
+  budgetSummary: (tripId) => request(`/trips/${tripId}/budget`),
+  list: (tripId) => request(`/trips/${tripId}/expenses`),
+  add: (tripId, payload) => request(`/trips/${tripId}/expenses`, { method: "POST", body: payload }),
+  update: (tripId, expenseId, payload) =>
+    request(`/trips/${tripId}/expenses/${expenseId}`, { method: "PATCH", body: payload }),
+  remove: (tripId, expenseId) => request(`/trips/${tripId}/expenses/${expenseId}`, { method: "DELETE" }),
 };
