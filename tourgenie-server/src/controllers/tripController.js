@@ -1,4 +1,5 @@
 import Trip from "../models/Trip.js";
+import Expense from "../models/Expense.js";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -490,6 +491,8 @@ export const deleteTrip = asyncHandler(async (req, res) => {
   const trip = await findTripForUser(req.params.id, req.user._id, { level: OWN });
   if (!trip) return res.status(404).json({ message: "Trip not found" });
   await Trip.findByIdAndDelete(trip._id);
+  // A trip's expenses mean nothing without it.
+  await Expense.deleteMany({ trip_id: trip._id });
   res.json({ message: "Trip deleted" });
 });
 
