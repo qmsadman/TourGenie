@@ -6,6 +6,8 @@ import tripRoutes from "./routes/tripRoutes.js";
 import destinationRoutes from "./routes/destinationRoutes.js";
 import referenceRoutes from "./routes/referenceRoutes.js";
 import expenseRoutes from "./routes/expenseRoutes.js";
+import weatherRoutes from "./routes/weatherRoutes.js";
+import chatRoutes from "./routes/chatRoutes.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -55,6 +57,8 @@ app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "TourGen
 app.use("/api/auth", authRoutes);
 app.use("/api/trips", tripRoutes);
 app.use("/api/trips", expenseRoutes);
+app.use("/api/trips", weatherRoutes);
+app.use("/api/chat", chatRoutes);
 app.use("/api/destinations", destinationRoutes);
 app.use("/api/reference", referenceRoutes);
 app.use(notFound);
