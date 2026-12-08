@@ -1,13 +1,16 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import AttractionPicker from "./pages/AttractionPicker";
 import Budget from "./pages/Budget";
 import Chat from "./pages/Chat";
 import Dashboard from "./pages/Dashboard";
 import Destinations from "./pages/Destinations";
 import ForgotPassword from "./pages/ForgotPassword";
+import Itinerary from "./pages/Itinerary";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import PlanTrip from "./pages/PlanTrip";
 import Register from "./pages/Register";
+import RouteMap from "./pages/RouteMap";
 import Weather from "./pages/Weather";
 import ProtectedRoute from "./components/ProtectedRoute";
 
@@ -51,6 +54,9 @@ export default function App() {
             </ProtectedRoute>
           }
         />
+        <Route path="/itinerary" element={<ProtectedRoute><Itinerary /></ProtectedRoute>} />
+        <Route path="/attractions" element={<ProtectedRoute><AttractionPicker /></ProtectedRoute>} />
+        <Route path="/map" element={<ProtectedRoute><RouteMap /></ProtectedRoute>} />
         <Route
           path="/weather"
           element={

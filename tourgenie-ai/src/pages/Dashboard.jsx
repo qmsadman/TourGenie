@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Plus, Waves, Mountain, Trees, Clock, Users2, X, MapPinned, Users } from "lucide-react";
 import AppShell from "../components/AppShell";
 import Skeleton, { CardSkeleton } from "../components/Skeleton";
@@ -39,10 +39,13 @@ export default function Dashboard() {
       .finally(() => setLoading(false));
   }, []);
 
-  // Opening a trip makes it the current one. The itinerary page it leads to
-  // comes with the AI planner.
+  const navigate = useNavigate();
+
   function openTrip(id) {
     setCurrentTripId(id);
+    // Programmatic navigation has to opt into the view transition itself, or
+    // the trip title has nothing to morph into.
+    navigate("/itinerary", { viewTransition: true });
   }
 
   async function handleDelete(trip) {
@@ -109,6 +112,7 @@ export default function Dashboard() {
               <p className="text-paper/60 text-sm mb-6">
                 {new Date(next.start_date).toLocaleDateString()} – {new Date(next.end_date).toLocaleDateString()} · {next.travelers} travelers
               </p>
+              <Button onClick={() => openTrip(next._id)}>View itinerary</Button>
             </div>
             {next.status === "planned" && daysUntil(next.start_date) > 0 && (
               <div className="shrink-0 text-right">
@@ -239,6 +243,9 @@ export default function Dashboard() {
                   <p className="text-sm text-ink-500 flex items-center gap-1.5 mb-4">
                     <Users2 className="w-3.5 h-3.5" /> {t.travelers} travelers · ৳{t.budget.toLocaleString()} budget
                   </p>
+                  <span className="mt-auto text-sm font-semibold text-teal-dark inline-flex items-center gap-1 transition-[gap] duration-base ease-tg-out group-hover:gap-2">
+                    Open trip <span aria-hidden>→</span>
+                  </span>
                 </div>
               </div>
             );

@@ -541,7 +541,7 @@ export default function PlanTrip() {
         // Nothing to do — the trip exists either way.
       }
       setCurrentTripId(trip._id);
-      navigate("/dashboard");
+      navigate("/itinerary");
     } catch (err) {
       setError(err.message || "Couldn't create the trip");
       if (err.details?.estimate) setEstimate(err.details.estimate);

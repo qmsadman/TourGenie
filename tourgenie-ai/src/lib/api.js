@@ -114,6 +114,41 @@ export const tripsApi = {
   cities: (id) => request(`/trips/${id}/cities`),
 };
 
+export const itineraryApi = {
+  get: (tripId) => request(`/trips/${tripId}/itinerary`),
+  generateAI: (tripId) => request(`/trips/${tripId}/itinerary/generate`, { method: "POST" }),
+  generate: (tripId, items) => request(`/trips/${tripId}/itinerary`, { method: "POST", body: { items } }),
+  update: (tripId, itemId, payload) =>
+    request(`/trips/${tripId}/itinerary/${itemId}`, { method: "PATCH", body: payload }),
+  remove: (tripId, itemId) => request(`/trips/${tripId}/itinerary/${itemId}`, { method: "DELETE" }),
+  selectTransport: (tripId, itemId, payload) =>
+    request(`/trips/${tripId}/itinerary/${itemId}/transport`, { method: "PUT", body: payload }),
+  // Drag-and-drop reordering. Sends every affected row's new {day, time} in
+  // one call and gets the whole re-sorted itinerary back, so the list can't
+  // land half-updated the way one-PATCH-per-item did.
+  reorder: (tripId, items) =>
+    request(`/trips/${tripId}/itinerary/reorder`, { method: "PATCH", body: { items } }),
+};
+
+export const attractionApi = {
+  list: (params) => request(`/attractions${toQuery(params)}`, { auth: false }),
+};
+
+export const flightApi = {
+  // With return_date the server quotes ROUND-TRIP fares — one price covering
+  // both directions, counted once in the budget.
+  search: ({ origin, destination, date, return_date, travelers }) =>
+    request(`/flights${toQuery({ origin, destination, date, return_date, travelers })}`),
+};
+
+export const routeApi = {
+  get: (from, to, mode) => request(`/routes${toQuery({ from, to, mode })}`, { auth: false }),
+  // FR-06 — every seeded variant for a pair (fastest / scenic / cheapest).
+  options: (from, to) => request(`/routes/options${toQuery({ from, to })}`, { auth: false }),
+  // FR-06 — the whole journey for a trip, leg by leg, variants included.
+  trip: (tripId) => request(`/trips/${tripId}/route`),
+};
+
 function toQuery(params = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {

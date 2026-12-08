@@ -6,6 +6,8 @@ import ChatDock from "./ChatDock";
 const NAV_LINKS = [
   { to: "/dashboard", label: "Dashboard" },
   { to: "/plan", label: "Plan a trip" },
+  { to: "/itinerary", label: "Itinerary" },
+  { to: "/map", label: "Map" },
   { to: "/budget", label: "Budget" },
   { to: "/weather", label: "Weather" },
   { to: "/chat", label: "Assistant" },

@@ -7,6 +7,7 @@ export { default as Card } from "./Card";
 export { default as DataRow } from "./DataRow";
 export { default as PageHeroPanel } from "./PageHeroPanel";
 export { default as Overlay, OverlayHeader } from "./Overlay";
+export { default as PlaceImage } from "./PlaceImage";
 export { default as EmptyState, ErrorState, NoTripState } from "./States";
 export { default as Reveal } from "./Reveal";
 export { default as SectionHeader } from "./SectionHeader";
