@@ -24,11 +24,23 @@ import ExpenseCategory from "../models/ExpenseCategory.js";
 import ClimateNormal from "../models/ClimateNormal.js";
 import WeatherForecast from "../models/WeatherForecast.js";
 import ChatIntent from "../models/ChatIntent.js";
+import Attraction from "../models/Attraction.js";
+import Airport from "../models/Airport.js";
+import FlightOption from "../models/FlightOption.js";
+import Route from "../models/Route.js";
+import CarbonFactor from "../models/CarbonFactor.js";
 import { chatIntents } from "./data/chatIntents.js";
 import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
 import { countries } from "./data/countries.js";
-import { destinations } from "./data/catalog.js";
-import { buildCostBenchmarks, exchangeRates, expenseCategories, interestTags } from "./data/reference.js";
+import { destinations, attractions, airports, flightOptions, routes } from "./data/catalog.js";
+import { attractionImages } from "./data/placeImages.js";
+import {
+  buildCostBenchmarks,
+  carbonFactors,
+  exchangeRates,
+  expenseCategories,
+  interestTags,
+} from "./data/reference.js";
 import { validateCatalog } from "./validateCatalog.js";
 
 const args = new Set(process.argv.slice(2));
@@ -117,7 +129,74 @@ async function seedCatalog() {
   const intentCount = await upsertAll(ChatIntent, chatIntents, "code");
   console.log(`Chat intents:   ${chatIntents.length} (${intentCount} written)`);
 
+  await seedTravelCatalog();
   await seedWeather();
+}
+
+// FR-04 / FR-05 / FR-06 — what the itinerary planner, flight search and route
+// map read: attractions, airports, seeded flight schedules, city-to-city
+// routes and carbon factors.
+//
+// Attractions are upserted by slug, because itinerary items point at them by
+// id and a reseed must not orphan a saved plan. Flight schedules and routes
+// carry no stable key of their own and nothing points at them, so they are
+// replaced wholesale.
+async function seedTravelCatalog() {
+  const destBySlug = new Map(
+    (await Destination.find({}, "slug").lean()).map((d) => [d.slug, d._id]),
+  );
+
+  const attractionRows = attractions.map(({ destination_slug, ...a }) => ({
+    ...a,
+    currency: a.currency || "BDT",
+    destination_id: destBySlug.get(destination_slug) || null,
+    image_url: attractionImages[a.slug] || a.image_url || null,
+    is_free: a.is_free ?? a.entry_fee === 0,
+    ...(Number.isFinite(a.lat_lng?.lat) && Number.isFinite(a.lat_lng?.lng)
+      ? { location: { type: "Point", coordinates: [a.lat_lng.lng, a.lat_lng.lat] } }
+      : {}),
+  }));
+  const attractionCount = await upsertAll(Attraction, attractionRows, "slug");
+  const attractionBySlug = new Map(
+    (await Attraction.find({}, "slug").lean()).filter((a) => a.slug).map((a) => [a.slug, a._id]),
+  );
+
+  // bulkWrite skips the pre-validate hook that mirrors lat_lng into the
+  // GeoJSON point, so attractions and airports get it filled in here.
+  const airportRows = airports.map(({ destination_slug, ...a }) => ({
+    ...a,
+    destination_id: destination_slug ? destBySlug.get(destination_slug) || null : null,
+    ...(Number.isFinite(a.lat_lng?.lat) && Number.isFinite(a.lat_lng?.lng)
+      ? { location: { type: "Point", coordinates: [a.lat_lng.lng, a.lat_lng.lat] } }
+      : {}),
+  }));
+  const airportCount = await upsertAll(Airport, airportRows, "iata");
+
+  await FlightOption.deleteMany({});
+  await FlightOption.insertMany(flightOptions);
+
+  await Route.deleteMany({});
+  await Route.insertMany(
+    routes.map((r) => {
+      const end = (point) => ({
+        name: point.name,
+        kind: point.kind,
+        ref_id: (point.slug && (destBySlug.get(point.slug) || attractionBySlug.get(point.slug))) || null,
+        lat_lng: point.lat_lng,
+        location: point.lat_lng ? { type: "Point", coordinates: [point.lat_lng.lng, point.lat_lng.lat] } : undefined,
+      });
+      return { ...r, from: end(r.from), to: end(r.to), geometry: { type: "LineString", coordinates: r.geometry } };
+    }),
+  );
+
+  const carbonCount = await upsertAll(CarbonFactor, carbonFactors, "mode");
+  await Promise.all([Attraction.syncIndexes(), Airport.syncIndexes(), Route.syncIndexes()]);
+
+  console.log(`Attractions:    ${attractions.length} (${attractionCount} written)`);
+  console.log(`Airports:       ${airports.length} (${airportCount} written)`);
+  console.log(`Flight schedules: ${flightOptions.length}`);
+  console.log(`Routes:         ${routes.length} with polylines and turn-by-turn legs`);
+  console.log(`Carbon factors: ${carbonFactors.length} (${carbonCount} written)`);
 }
 
 // FR-11 — monthly climate normals per destination, and a rolling daily
