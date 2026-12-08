@@ -8,6 +8,11 @@ import referenceRoutes from "./routes/referenceRoutes.js";
 import expenseRoutes from "./routes/expenseRoutes.js";
 import weatherRoutes from "./routes/weatherRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
+import itineraryRoutes from "./routes/itineraryRoutes.js";
+import attractionRoutes from "./routes/attractionRoutes.js";
+import flightRoutes from "./routes/flightRoutes.js";
+import routeRoutes from "./routes/routeRoutes.js";
+import tripRouteRoutes from "./routes/tripRouteRoutes.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -61,6 +66,13 @@ app.use("/api/trips", weatherRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/destinations", destinationRoutes);
 app.use("/api/reference", referenceRoutes);
+app.use("/api/attractions", attractionRoutes);
+app.use("/api/flights", flightRoutes);
+app.use("/api/routes", routeRoutes);
+// These two declare their own /trips/:tripId/... paths and protect each route
+// themselves, so they sit at the bare /api prefix.
+app.use("/api", itineraryRoutes); // /api/trips/:tripId/itinerary
+app.use("/api", tripRouteRoutes); // /api/trips/:tripId/route
 app.use(notFound);
 app.use(errorHandler);
 

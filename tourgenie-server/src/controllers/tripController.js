@@ -2,6 +2,8 @@ import Trip from "../models/Trip.js";
 import Expense from "../models/Expense.js";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
+import FlightOption from "../models/FlightOption.js";
+import ItineraryItem from "../models/ItineraryItem.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { findTripForUser, resolveTrip, EDIT, VIEW, OWN } from "../services/tripAccess.js";
 import { toBdt, normalizeCode } from "../utils/currency.js";
@@ -37,18 +39,74 @@ async function resolveDestination({ id, name, required = false }) {
 }
 
 // ── getting to the destination ───────────────────────────────────────
-// The journey in and out will be priced from the seeded bus, train and
-// flight fares once those catalogues are in. Until then it is reported as
-// unknown rather than quietly costed at zero, and the form says so.
+// The trip in and out is priced too, not just what happens at the
+// destination. International trips use the seeded flight schedules; domestic
+// ground fares (bus, train, launch) join once the transport catalogue is in.
+// Where there is no fare the journey is flagged as missing rather than
+// quietly costed at zero, so the form can say which it is.
 
-/** What it costs to reach the trip and come home, per passenger one way. */
+/**
+ * Cheapest seeded airfare between two cities, per passenger, one way.
+ *
+ * The estimate cannot ask a live flight provider: it re-runs on every
+ * keystroke, and a provider round trip is seconds where this has to be
+ * milliseconds. FlightOption is the seeded catalogue the rest of the app
+ * already falls back to; the number is indicative and the response says so.
+ *
+ * Nobody flies Dhaka to Phuket directly and the catalogue doesn't pretend
+ * otherwise: with no direct row the fare is the border hop plus the cheapest
+ * domestic connection on to the arrival city.
+ */
+async function seededAirFare(origin, arrivalCity) {
+  const from = origin?.nearest_airport;
+  const to = arrivalCity?.nearest_airport;
+  if (!from || !to || from === to) return null;
+
+  const cheapest = (query) =>
+    FlightOption.findOne({ is_active: true, ...query }).sort({ total_fare_bdt: 1 }).lean();
+
+  const direct = await cheapest({ from_iata: from, to_iata: to });
+  if (direct) {
+    return { fare: direct.total_fare_bdt, mode: "flight", operator: direct.airline, via: null };
+  }
+
+  const borderHops = await FlightOption.find({ is_active: true, from_iata: from, is_domestic: false })
+    .sort({ total_fare_bdt: 1 })
+    .lean();
+  for (const hop of borderHops) {
+    const onward = await cheapest({ from_iata: hop.to_iata, to_iata: to });
+    // An onward leg existing is what proves this gateway is in the right
+    // country — no separate country check needed.
+    if (onward) {
+      return {
+        fare: hop.total_fare_bdt + onward.total_fare_bdt,
+        mode: "flight",
+        operator: hop.airline,
+        via: hop.to_city,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * What it costs to reach the trip and come home, per passenger one way.
+ *
+ * `fare: null` with `needs_airfare: true` is the honest answer when even the
+ * seeded flight catalogue has nothing for the route. The form surfaces that
+ * as "airfare not included" rather than quietly costing the trip at zero.
+ */
 async function resolveTravelFare({ origin, arrivalCity }) {
   if (!origin || !arrivalCity) return { fare: null, mode: "", needs_airfare: false, known: false };
   if (String(origin._id) === String(arrivalCity._id)) {
     return { fare: 0, mode: "none", needs_airfare: false, known: true };
   }
   const international = (origin.country_code || "") !== (arrivalCity.country_code || "");
-  return { fare: null, mode: international ? "flight" : "", needs_airfare: international, known: false };
+  if (!international) return { fare: null, mode: "", needs_airfare: false, known: false };
+
+  const air = await seededAirFare(origin, arrivalCity);
+  if (air) return { ...air, needs_airfare: false, known: true, is_indicative: true };
+  return { fare: null, mode: "flight", needs_airfare: true, known: false };
 }
 
 // ── the trip's name ────────────────────────────────────────────────
@@ -493,6 +551,8 @@ export const deleteTrip = asyncHandler(async (req, res) => {
   await Trip.findByIdAndDelete(trip._id);
   // A trip's expenses mean nothing without it.
   await Expense.deleteMany({ trip_id: trip._id });
+  // And so does its itinerary.
+  await ItineraryItem.deleteMany({ trip_id: trip._id });
   res.json({ message: "Trip deleted" });
 });
 
@@ -540,6 +600,14 @@ export const getTripCities = asyncHandler(async (req, res) => {
     .map((name) => byName.get(String(name).trim().toLowerCase()))
     .filter(Boolean);
   if (preferred.length) return answer(preferred, "preferred", preferred.length < allCities.length);
+
+  // No picks — the cities the generated plan routes through are the next best
+  // answer, and the only one available before anything was picked.
+  const items = await ItineraryItem.find({ trip_id: trip._id }).select("city day").sort({ day: 1 }).lean();
+  const routed = [...new Set(items.map((i) => i.city).filter(Boolean))]
+    .map((name) => byName.get(String(name).toLowerCase()))
+    .filter(Boolean);
+  if (routed.length) return answer(routed, "itinerary", routed.length < allCities.length);
 
   return answer(allCities, "country", false);
 });
