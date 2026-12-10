@@ -13,6 +13,8 @@ const NAV_LINKS = [
   { to: "/weather", label: "Weather" },
   { to: "/chat", label: "Assistant" },
   { to: "/destinations", label: "Destinations" },
+  { to: "/documents", label: "Documents" },
+  { to: "/community", label: "Community" },
 ];
 
 export default function AppShell({ title, subtitle, children }) {

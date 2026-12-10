@@ -169,6 +169,29 @@ export const destinationsApi = {
     request(`/destinations/compare${toQuery({ slugs: slugs.join(","), origin })}`, { auth: false }),
 };
 
+// FR-19 — the community feed. Readable signed out; posting and liking need an account.
+export const communityApi = {
+  places: () => request("/community/places", { auth: false }),
+  list: (place) => request(`/community${toQuery({ place: place === "All places" ? "" : place })}`),
+  create: (payload) => request("/community", { method: "POST", body: payload }),
+  like: (postId) => request(`/community/${postId}/like`, { method: "POST" }),
+};
+
+// FR-15 — the traveller's own travel documents.
+export const documentApi = {
+  list: () => request("/documents"),
+  add: (payload) => request("/documents", { method: "POST", body: payload }),
+  remove: (id) => request(`/documents/${id}`, { method: "DELETE" }),
+};
+
+// FR-14 — a packing list built from the trip's forecast, length and party size.
+export const packingApi = {
+  get: (tripId) => request(`/trips/${tripId}/packing-list`),
+  generate: (tripId) => request(`/trips/${tripId}/packing-list/generate`, { method: "POST" }),
+  toggle: (tripId, category, name, checked) =>
+    request(`/trips/${tripId}/packing-list/items`, { method: "PATCH", body: { category, name, checked } }),
+};
+
 // FR-07 — the hotel catalogue, and the pick that puts a hotel on a trip.
 export const hotelApi = {
   list: (params) => request(`/hotels${toQuery(params)}`, { auth: false }),
