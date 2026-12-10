@@ -12,6 +12,7 @@ import PlanTrip from "./pages/PlanTrip";
 import Register from "./pages/Register";
 import RouteMap from "./pages/RouteMap";
 import Weather from "./pages/Weather";
+import Hotels from "./pages/Hotels";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 export default function App() {
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/itinerary" element={<ProtectedRoute><Itinerary /></ProtectedRoute>} />
         <Route path="/attractions" element={<ProtectedRoute><AttractionPicker /></ProtectedRoute>} />
         <Route path="/map" element={<ProtectedRoute><RouteMap /></ProtectedRoute>} />
+        <Route path="/hotels" element={<ProtectedRoute><Hotels /></ProtectedRoute>} />
         <Route
           path="/weather"
           element={

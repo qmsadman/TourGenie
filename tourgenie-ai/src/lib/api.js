@@ -164,6 +164,16 @@ export const destinationsApi = {
   get: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}`, { auth: false }),
   // FR-11 — the twelve monthly climate normals and a best-time summary.
   climate: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}/climate`, { auth: false }),
+  // Up to four destinations side by side; origin sets the "getting there" column.
+  compare: (slugs, origin) =>
+    request(`/destinations/compare${toQuery({ slugs: slugs.join(","), origin })}`, { auth: false }),
+};
+
+// FR-07 — the hotel catalogue, and the pick that puts a hotel on a trip.
+export const hotelApi = {
+  list: (params) => request(`/hotels${toQuery(params)}`, { auth: false }),
+  select: (hotelId, tripId, city) =>
+    request(`/hotels/${hotelId}/select`, { method: "POST", body: { trip_id: tripId, ...(city ? { city } : {}) } }),
 };
 
 export const referenceApi = {

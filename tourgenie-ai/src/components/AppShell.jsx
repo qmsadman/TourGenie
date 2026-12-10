@@ -8,6 +8,7 @@ const NAV_LINKS = [
   { to: "/plan", label: "Plan a trip" },
   { to: "/itinerary", label: "Itinerary" },
   { to: "/map", label: "Map" },
+  { to: "/hotels", label: "Hotels" },
   { to: "/budget", label: "Budget" },
   { to: "/weather", label: "Weather" },
   { to: "/chat", label: "Assistant" },
