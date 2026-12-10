@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { CloudRain, Sun, ArrowRight } from "lucide-react";
 import AppShell from "../components/AppShell";
 import { NoTripState } from "../components/ui/States";
 import { PanelSkeleton } from "../components/Skeleton";
 import WeatherBadge, { WeatherDetail } from "../components/WeatherBadge";
-import RainyDayPlan from "../components/RainyDayPlan";
 import BestTimeStrip from "../components/BestTimeStrip";
 import { weatherApi } from "../lib/api";
 import { useCurrentTrip } from "../context/TripContext";
@@ -12,6 +13,57 @@ import { useCurrentTrip } from "../context/TripContext";
 // them, and the destination's best months to visit.
 
 const TITLE = "Weather";
+
+// The wet days at a glance. Moving activities off them happens on the
+// Itinerary page, where the plan itself is.
+function WetDays({ rainyDays, totalDays, destination }) {
+  const dry = rainyDays.length === 0;
+  return (
+    <div className="w-full p-4 card">
+      <div className="flex items-start gap-3">
+        <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${dry ? "bg-gold/20" : "bg-teal-light"}`}>
+          {dry ? (
+            <Sun className="w-4 h-4 text-gold" strokeWidth={1.75} />
+          ) : (
+            <CloudRain className="w-4 h-4 text-teal-dark" strokeWidth={1.75} />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-display text-base text-ink-900">Rainy days</h3>
+          <p className="text-sm text-ink-900/70 leading-relaxed mt-1">
+            {dry
+              ? `No rain expected on any of your ${totalDays} days${destination ? ` in ${destination}` : ""}.`
+              : `${rainyDays.length} of your ${totalDays} days look wet.`}
+          </p>
+          {!dry && (
+            <Link
+              to="/itinerary"
+              className="inline-flex items-center gap-1.5 mt-2 text-sm font-semibold text-teal-dark hover:text-teal"
+            >
+              Rework your itinerary around the rain <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {!dry && (
+        <div className="flex flex-wrap gap-1.5 mt-3">
+          {rainyDays.map((d) => (
+            <span
+              key={d.day}
+              title={`${d.city} · ${d.description}${d.rain_chance_pct != null ? ` · ${d.rain_chance_pct}% chance of rain` : ""}`}
+              className={`px-2 py-0.5 rounded-full text-3xs font-semibold ${
+                d.severe ? "bg-sunset-light text-sunset-dark" : "bg-teal-light text-teal-dark"
+              }`}
+            >
+              Day {d.day} · {d.description}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function formatDate(value) {
   return new Date(value).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
@@ -75,7 +127,7 @@ export default function Weather() {
       ) : (
         !error && (
           <div className="space-y-6">
-            <RainyDayPlan rainyDays={data?.rainy_days || []} totalDays={days.length} destination={destination} />
+            <WetDays rainyDays={data?.rainy_days || []} totalDays={days.length} destination={destination} />
 
             <ol className="space-y-3">
               {days.map((d) => (

@@ -27,13 +27,13 @@ export default function Chat() {
   return (
     <AppShell
       title="AI Chat Assistant"
-      subtitle="Ask what a trip costs, how your budget stands, or what the weather will be."
+      subtitle="Ask what a trip costs, check your budget and weather, or change your plan in plain words."
     >
       {!currentTripId && (
         <div className="max-w-3xl mx-auto mb-4 flex items-start gap-2 bg-sunset/10 border border-sunset/30 text-sunset-dark text-sm rounded-lg px-4 py-3">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            No trip selected — I can still estimate trips, but budget and weather answers need one.{" "}
+            No trip selected — I can still estimate trips, but budget, weather and plan changes need one.{" "}
             <Link to="/dashboard" className="font-semibold underline">Pick one from your dashboard</Link>.
           </span>
         </div>

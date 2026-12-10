@@ -79,7 +79,7 @@ export default function ChatDock() {
             <div className="min-w-0 flex-1">
               <p className="font-display text-sm text-ink-900 leading-tight">AI Travel Assistant</p>
               <p className="text-2xs text-ink-500 truncate">
-                {currentTripId ? "About your open trip" : "General travel questions"}
+                {currentTripId ? "Working on your open trip" : "General travel questions"}
               </p>
             </div>
             <Link
@@ -103,7 +103,7 @@ export default function ChatDock() {
             <div className="flex items-start gap-2 bg-sunset/10 border-b border-sunset/25 text-sunset-dark text-xs px-4 py-2.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
-                No trip open — I can still estimate trips, but budget and weather answers need one.{" "}
+                No trip open — I can still estimate trips, but budget, weather and plan changes need one.{" "}
                 <Link to="/dashboard" onClick={() => setOpen(false)} className="font-semibold underline">
                   Pick a trip
                 </Link>
@@ -141,7 +141,7 @@ export default function ChatDock() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               type="text"
-              placeholder="Ask about a trip, your budget or the weather…"
+              placeholder="Ask a question or tell me what to change…"
               disabled={sending}
               className="flex-1 text-sm bg-paper border border-sand rounded-full px-4 py-2.5 focus:outline-none focus:border-teal disabled:opacity-60"
             />

@@ -183,9 +183,12 @@ export const expenseApi = {
   remove: (tripId, expenseId) => request(`/trips/${tripId}/expenses/${expenseId}`, { method: "DELETE" }),
 };
 
-// FR-11 — the forecast for each day of a trip.
+// FR-11 — the forecast for each day of a trip, and the rainy-day rewrite
+// (apply false previews it, apply true writes it to the itinerary).
 export const weatherApi = {
   trip: (tripId) => request(`/trips/${tripId}/weather`),
+  swap: (tripId, apply = false) =>
+    request(`/trips/${tripId}/weather-swap`, { method: "POST", body: { apply } }),
 };
 
 // FR-05 — the chat assistant.

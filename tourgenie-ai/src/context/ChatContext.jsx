@@ -11,7 +11,7 @@ const ChatContext = createContext(null);
 export const GREETING = {
   role: "assistant",
   content:
-    "Hello. Tell me where you'd like to go and for how long, and I'll estimate what it costs. With a trip open, ask me how your budget stands or what the weather will be.",
+    "Hello. Tell me where you'd like to go and for how long, and I'll estimate what it costs. With a trip open, ask how your budget stands or what the weather will be — or tell me what to change, like \"make it cheaper\" or \"what if it rains?\"",
 };
 
 export function ChatProvider({ children }) {
