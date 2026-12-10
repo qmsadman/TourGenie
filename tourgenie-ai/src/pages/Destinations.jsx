@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Search, X, Landmark, Building2, CalendarRange, TriangleAlert, Wallet,
-  Waves, Mountain, Trees, Plane, ChevronDown,
+  Waves, Mountain, Trees, Plane, ChevronDown, Scale, Check, Loader2, ArrowLeft, Navigation,
 } from "lucide-react";
 import AppShell from "../components/AppShell";
 import BestTimeStrip from "../components/BestTimeStrip";
-import { destinationsApi } from "../lib/api";
+import DestinationCompare from "../components/DestinationCompare";
+import PlaceImage from "../components/ui/PlaceImage";
+import { destinationsApi, tripsApi } from "../lib/api";
+import { useCurrentTrip } from "../context/TripContext";
 
 // Browse the destination catalogue: search by name, alias, tag or country,
-// and narrow by country or kind of place.
+// and narrow by country or kind of place. Then put up to four side by side to
+// answer the question a Plan Trip form can't: "which of these, and when?"
+
+const MAX_COMPARE = 4;
 
 // The glyph a card shows in place of a photograph.
 // Paired with TYPE_TONE below so the two never disagree about what a type is.
@@ -57,6 +63,7 @@ function CardPlaceholder() {
 }
 
 export default function Destinations() {
+  const { currentTripId } = useCurrentTrip();
   const [destinations, setDestinations] = useState([]);
   const [countries, setCountries] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -69,6 +76,11 @@ export default function Destinations() {
   // the page doesn't ask for 25 climate tables up front.
   const [climateFor, setClimateFor] = useState(null);
 
+  const [selected, setSelected] = useState([]);
+  const [origin, setOrigin] = useState("Dhaka");
+  const [comparison, setComparison] = useState(null);
+  const [comparing, setComparing] = useState(false);
+
   useEffect(() => {
     destinationsApi
       .list({ limit: 200 })
@@ -79,6 +91,49 @@ export default function Destinations() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, []);
+
+  // The "getting there" column starts from the open trip's origin, since that
+  // is the journey the traveller is actually costing.
+  useEffect(() => {
+    if (!currentTripId) return;
+    tripsApi
+      .get(currentTripId)
+      .then(({ trip }) => trip?.origin && setOrigin(trip.origin))
+      .catch(() => {});
+  }, [currentTripId]);
+
+  function toggle(slug) {
+    setComparison(null);
+    setSelected((prev) =>
+      prev.includes(slug)
+        ? prev.filter((s) => s !== slug)
+        : prev.length >= MAX_COMPARE
+          ? prev
+          : [...prev, slug]
+    );
+  }
+
+  function runComparison(slugs = selected) {
+    if (slugs.length < 2) return;
+    setComparing(true);
+    setError("");
+    destinationsApi
+      .compare(slugs, origin)
+      .then(setComparison)
+      .catch((err) => setError(err.message))
+      .finally(() => setComparing(false));
+  }
+
+  function removeFromComparison(slug) {
+    const next = selected.filter((s) => s !== slug);
+    setSelected(next);
+    if (next.length >= 2) runComparison(next);
+    else setComparison(null);
+  }
+
+  const selectedNames = selected
+    .map((slug) => destinations.find((d) => d.slug === slug)?.name)
+    .filter(Boolean);
 
   const types = useMemo(
     () => [...new Set(destinations.map((d) => d.type))].sort(),
@@ -105,8 +160,8 @@ export default function Destinations() {
 
   return (
     <AppShell
-      title="Explore destinations"
-      subtitle="Every place TourGenie can plan a trip to — search by name, tag or country."
+      title="Explore & compare"
+      subtitle="Every place TourGenie can plan a trip to. Pick up to four to compare cost, climate and the journey there."
     >
       {error && (
         <div className="max-w-lg flex items-start gap-3 p-4 mb-6 bg-sunset-light border border-sunset/30 rounded-xl">
@@ -115,6 +170,33 @@ export default function Destinations() {
         </div>
       )}
 
+      {comparison ? (
+        <>
+          <div className="flex flex-wrap items-center gap-3 mb-5">
+            <button
+              onClick={() => setComparison(null)}
+              className="flex items-center gap-1.5 px-3 py-2 bg-surface border border-sand rounded-xl text-sm font-medium text-ink-900/70 hover:border-teal/40"
+            >
+              <ArrowLeft className="w-4 h-4" /> Back to browse
+            </button>
+            <label className="flex items-center gap-2 px-3 py-2 bg-surface border border-sand rounded-xl text-sm">
+              <Navigation className="w-4 h-4 text-teal-dark shrink-0" />
+              <span className="text-ink-500 text-sm">Travelling from</span>
+              <input
+                value={origin}
+                onChange={(e) => setOrigin(e.target.value)}
+                onBlur={() => runComparison()}
+                onKeyDown={(e) => e.key === "Enter" && runComparison()}
+                aria-label="Travelling from"
+                className="w-28 bg-transparent font-medium text-ink-900 focus:outline-none"
+              />
+            </label>
+            {comparing && <Loader2 className="w-4 h-4 animate-spin text-teal-dark" />}
+          </div>
+          <DestinationCompare comparison={comparison} onRemove={removeFromComparison} />
+        </>
+      ) : (
+      <>
       {/* Filters */}
       <div className="flex flex-wrap gap-3 mb-6">
         <label className="flex items-center gap-2 px-3 py-2 bg-surface border border-sand rounded-xl flex-1 min-w-[200px] max-w-sm">
@@ -173,17 +255,19 @@ export default function Destinations() {
       ) : visible.length === 0 ? (
         <p className="text-sm text-ink-500">No destinations match those filters.</p>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-12">
+        <div className={`grid sm:grid-cols-2 lg:grid-cols-3 gap-4 ${selected.length > 0 ? "pb-24" : "pb-12"}`}>
           {visible.map((d) => {
             const Icon = TYPE_ICON[d.type] || Landmark;
             const season = bestMonthsLabel(d);
+            const isSelected = selected.includes(d.slug);
+            const atLimit = !isSelected && selected.length >= MAX_COMPARE;
             return (
               <article
                 key={d.slug}
                 className="group p-4 bg-surface rounded-2xl border border-sand overflow-hidden transition hover:shadow-soft"
               >
-                <div className={`-mx-4 -mt-4 mb-3 h-24 flex items-center justify-center ${TYPE_TONE[d.type] || "bg-sand/60 text-ink-800"}`}>
-                  <Icon className="w-8 h-8 opacity-60" aria-hidden="true" />
+                <div className="-mx-4 -mt-4 mb-3">
+                  <PlaceImage src={d.hero_image} alt={d.name} icon={Icon} ratio="21/9" />
                 </div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -241,10 +325,50 @@ export default function Destinations() {
                     ))}
                   </div>
                 )}
+
+                <button
+                  onClick={() => toggle(d.slug)}
+                  disabled={atLimit}
+                  aria-pressed={isSelected}
+                  className={`w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                    isSelected
+                      ? "bg-teal text-paper-fixed"
+                      : atLimit
+                        ? "bg-sand/40 text-ink-900/30 cursor-not-allowed"
+                        : "bg-paper border border-sand text-ink-900/70 hover:border-teal/40 hover:text-teal-dark"
+                  }`}
+                >
+                  {isSelected ? <Check className="w-3.5 h-3.5" /> : <Scale className="w-3.5 h-3.5" />}
+                  {isSelected ? "Selected" : atLimit ? "Limit reached" : "Compare"}
+                </button>
               </article>
             );
           })}
         </div>
+      )}
+
+      {selected.length > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-sand bg-paper/95 backdrop-blur px-6 md:px-10 py-3">
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center gap-3">
+            <span className="text-sm text-ink-600">
+              <span className="font-semibold text-ink-900">{selected.length}</span> of {MAX_COMPARE} selected
+              <span className="hidden sm:inline text-ink-500"> · {selectedNames.join(", ")}</span>
+            </span>
+            <button onClick={() => setSelected([])} className="text-sm text-ink-500 hover:text-sunset-dark underline">
+              Clear
+            </button>
+            <button
+              onClick={() => runComparison()}
+              disabled={selected.length < 2 || comparing}
+              className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold bg-teal text-paper-fixed disabled:bg-sand disabled:text-ink-500 hover:bg-teal-dark transition-colors"
+            >
+              {comparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />}
+              {selected.length < 2 ? "Pick at least two" : "Compare"}
+            </button>
+          </div>
+        </div>
+      )}
+      </>
       )}
     </AppShell>
   );
