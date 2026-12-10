@@ -25,6 +25,7 @@ import ClimateNormal from "../models/ClimateNormal.js";
 import WeatherForecast from "../models/WeatherForecast.js";
 import ChatIntent from "../models/ChatIntent.js";
 import Attraction from "../models/Attraction.js";
+import Hotel from "../models/Hotel.js";
 import Airport from "../models/Airport.js";
 import FlightOption from "../models/FlightOption.js";
 import Route from "../models/Route.js";
@@ -32,8 +33,8 @@ import CarbonFactor from "../models/CarbonFactor.js";
 import { chatIntents } from "./data/chatIntents.js";
 import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
 import { countries } from "./data/countries.js";
-import { destinations, attractions, airports, flightOptions, routes } from "./data/catalog.js";
-import { attractionImages } from "./data/placeImages.js";
+import { destinations, attractions, airports, flightOptions, routes, hotels } from "./data/catalog.js";
+import { destinationImages, attractionImages, hotelImages } from "./data/placeImages.js";
 import {
   buildCostBenchmarks,
   carbonFactors,
@@ -93,7 +94,15 @@ async function seedCatalog() {
 
   const countryCount = await upsertAll(Country, countries, "code");
   const tagCount = await upsertAll(InterestTag, interestTags, "code");
-  const destinationCount = await upsertAll(Destination, destinations.map(toDestinationDoc), "slug");
+  const destinationCount = await upsertAll(
+    Destination,
+    destinations.map((d) => {
+      const doc = toDestinationDoc(d);
+      // Photographs uploaded by `npm run images:upload` win over the catalogue's.
+      return destinationImages[d.slug] ? { ...doc, hero_image: destinationImages[d.slug] } : doc;
+    }),
+    "slug",
+  );
   await Promise.all([Country.syncIndexes(), InterestTag.syncIndexes(), Destination.syncIndexes()]);
 
   console.log(`Countries:      ${countries.length} (${countryCount} written)`);
@@ -161,8 +170,20 @@ async function seedTravelCatalog() {
     (await Attraction.find({}, "slug").lean()).filter((a) => a.slug).map((a) => [a.slug, a._id]),
   );
 
+  // Hotels are upserted by slug for the same reason as attractions: a trip
+  // that picked one keeps pointing at it across a reseed.
+  const hotelRows = hotels.map(({ destination_slug, ...h }) => ({
+    ...h,
+    destination_id: destBySlug.get(destination_slug) || null,
+    image_url: hotelImages[h.slug] || h.image_url || null,
+    ...(Number.isFinite(h.lat_lng?.lat) && Number.isFinite(h.lat_lng?.lng)
+      ? { location: { type: "Point", coordinates: [h.lat_lng.lng, h.lat_lng.lat] } }
+      : {}),
+  }));
+  const hotelCount = await upsertAll(Hotel, hotelRows, "slug");
+
   // bulkWrite skips the pre-validate hook that mirrors lat_lng into the
-  // GeoJSON point, so attractions and airports get it filled in here.
+  // GeoJSON point, so attractions, hotels and airports get it filled in here.
   const airportRows = airports.map(({ destination_slug, ...a }) => ({
     ...a,
     destination_id: destination_slug ? destBySlug.get(destination_slug) || null : null,
@@ -190,9 +211,10 @@ async function seedTravelCatalog() {
   );
 
   const carbonCount = await upsertAll(CarbonFactor, carbonFactors, "mode");
-  await Promise.all([Attraction.syncIndexes(), Airport.syncIndexes(), Route.syncIndexes()]);
+  await Promise.all([Attraction.syncIndexes(), Hotel.syncIndexes(), Airport.syncIndexes(), Route.syncIndexes()]);
 
   console.log(`Attractions:    ${attractions.length} (${attractionCount} written)`);
+  console.log(`Hotels:         ${hotels.length} (${hotelCount} written)`);
   console.log(`Airports:       ${airports.length} (${airportCount} written)`);
   console.log(`Flight schedules: ${flightOptions.length}`);
   console.log(`Routes:         ${routes.length} with polylines and turn-by-turn legs`);

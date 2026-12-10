@@ -13,7 +13,8 @@
     "seed:weather": "node src/seed/index.js --weather-only",
     "seed:validate": "node src/seed/validateCatalog.js",
     "db:verify": "node src/scripts/verify.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "images:upload": "node src/scripts/uploadPlaceImages.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
