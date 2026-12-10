@@ -19,6 +19,8 @@ import reviewRoutes from "./routes/reviewRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import nearbyRoutes from "./routes/nearbyRoutes.js";
 import packingRoutes from "./routes/packingRoutes.js";
+import reportRoutes from "./routes/reportRoutes.js";
+import adminRoutes from "./routes/adminRoutes.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -80,6 +82,8 @@ app.use("/api/community", communityRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/nearby", nearbyRoutes);
+app.use("/api/reports", reportRoutes);
+app.use("/api/admin", adminRoutes);
 // These two declare their own /trips/:tripId/... paths and protect each route
 // themselves, so they sit at the bare /api prefix.
 app.use("/api", itineraryRoutes); // /api/trips/:tripId/itinerary
