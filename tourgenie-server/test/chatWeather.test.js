@@ -11,12 +11,18 @@ import "dotenv/config";
 
 process.env.NODE_ENV = "test";
 process.env.JWT_SECRET ||= "test-secret-for-the-chat-suite";
+// No AI provider in tests: the plan-edit path must fail safely without one,
+// and a run must never spend a real key.
+delete process.env.GROQ_API_KEY;
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.OPENAI_API_KEY;
 
 let server;
 let base;
 let owner;
 let stranger;
 let tripId;
+let coxId;
 
 async function call(method, path, body, token) {
   const res = await fetch(`${base}/api${path}`, {
@@ -80,6 +86,7 @@ before(async () => {
     estimated_total: 24000,
   });
   tripId = String(trip._id);
+  coxId = cox._id;
 });
 
 after(async () => {
@@ -144,11 +151,11 @@ test("budget and weather questions are answered from the open trip", async () =>
   assert.match(rain.body.reply, /Cox's Bazar/);
 });
 
-test("plan edits are recognised but never claimed", async () => {
+test("plan edits ask for an itinerary first when the trip has none", async () => {
   const { body } = await say("Make it cheaper", owner.token, { trip_id: tripId });
   assert.equal(body.intent_code, "reduce_budget");
   assert.equal(body.applied_changes, null);
-  assert.match(body.reply, /Nothing on your trip was changed/);
+  assert.match(body.reply, /no day-by-day plan yet/);
 
   const noTrip = await say("Add one more day", owner.token);
   assert.match(noTrip.body.reply, /need a trip/);
@@ -171,4 +178,86 @@ test("empty and oversized messages are refused", async () => {
   assert.equal((await say("   ", owner.token)).status, 400);
   assert.equal((await say("x".repeat(1001), owner.token)).status, 400);
   assert.equal((await say("hello")).status, 401);
+});
+
+// ── Changing the plan ────────────────────────────────────────────────
+
+async function wetFirstDay() {
+  const { default: WeatherForecast } = await import("../src/models/WeatherForecast.js");
+  const { default: Trip } = await import("../src/models/Trip.js");
+  const trip = await Trip.findById(tripId).lean();
+  const first = new Date(trip.start_date);
+  first.setUTCHours(0, 0, 0, 0);
+  const last = new Date(first.getTime() + 3 * 86400000);
+
+  await WeatherForecast.updateMany(
+    { destination_id: coxId, date: { $gte: first, $lte: last } },
+    { condition: "clear", description: "Clear sky", rain_chance_pct: 5 }
+  );
+  await WeatherForecast.updateOne(
+    { destination_id: coxId, date: first },
+    { condition: "rain", description: "Rain", rain_chance_pct: 90 }
+  );
+}
+
+async function planWithOneBeachMorning() {
+  const { default: Attraction } = await import("../src/models/Attraction.js");
+  const { default: ItineraryItem } = await import("../src/models/ItineraryItem.js");
+  const { attractions } = await import("../src/seed/data/attractions.js");
+  const rows = attractions
+    .filter((a) => a.destination_slug === "coxs-bazar")
+    .map(({ destination_slug, ...a }) => ({ ...a, destination_id: coxId }));
+  await Attraction.create(rows);
+
+  const inani = await Attraction.findOne({ slug: "inani-beach" });
+  const market = await Attraction.findOne({ slug: "burmese-market" });
+  await ItineraryItem.create([
+    { trip_id: tripId, day: 1, time: "09:00", activity: "Walk Inani Beach", category: "sightseeing", attraction_id: inani._id, city: "Cox's Bazar" },
+    { trip_id: tripId, day: 1, time: "13:00", activity: "Lunch", category: "meal", est_cost: 800, city: "Cox's Bazar" },
+    { trip_id: tripId, day: 2, time: "10:00", activity: "Visit Burmese Market", category: "shopping", attraction_id: market._id, city: "Cox's Bazar" },
+  ]);
+  return ItineraryItem;
+}
+
+test("the rainy-day swap previews first, then applies from chat", async () => {
+  await wetFirstDay();
+  const ItineraryItem = await planWithOneBeachMorning();
+
+  const preview = await call("POST", `/trips/${tripId}/weather-swap`, {}, owner.token);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.applied, false);
+  assert.deepEqual(preview.body.rainy_days.map((d) => d.day), [1]);
+  assert.equal(preview.body.swaps.length, 1);
+  assert.equal(preview.body.swaps[0].from.activity, "Walk Inani Beach");
+  const untouched = await ItineraryItem.findOne({ trip_id: tripId, day: 1, time: "09:00" }).lean();
+  assert.equal(untouched.activity, "Walk Inani Beach");
+
+  assert.equal((await call("POST", `/trips/${tripId}/weather-swap`, {}, stranger.token)).status, 404);
+
+  const ask = await say("What if it rains?", owner.token, { trip_id: tripId });
+  assert.equal(ask.body.applied_changes, null);
+  assert.match(ask.body.reply, /Walk Inani Beach/);
+
+  const apply = await say("swap the rainy days now", owner.token, { trip_id: tripId });
+  assert.equal(apply.body.intent_code, "swap_weather_apply");
+  assert.equal(apply.body.applied_changes.items_updated, 1);
+
+  const swapped = await ItineraryItem.findOne({ trip_id: tripId, day: 1, time: "09:00" }).lean();
+  assert.notEqual(swapped.activity, "Walk Inani Beach");
+  assert.equal(swapped.source, "weather-swap");
+  assert.match(swapped.notes, /Walk Inani Beach/);
+});
+
+test("an AI plan edit with no provider configured leaves the plan alone", async () => {
+  const { default: ItineraryItem } = await import("../src/models/ItineraryItem.js");
+  const before = await ItineraryItem.find({ trip_id: tripId }).sort({ day: 1, time: 1 }).lean();
+
+  const { body } = await say("Make it cheaper", owner.token, { trip_id: tripId });
+  assert.equal(body.intent_code, "reduce_budget");
+  assert.equal(body.applied_changes, null);
+  assert.match(body.reply, /couldn't make that change/);
+  assert.match(body.reply, /Nothing on your Cox's Bazar plan was changed/);
+
+  const after = await ItineraryItem.find({ trip_id: tripId }).sort({ day: 1, time: 1 }).lean();
+  assert.deepEqual(after.map((i) => i.activity), before.map((i) => i.activity));
 });

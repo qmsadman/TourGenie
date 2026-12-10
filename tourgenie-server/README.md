@@ -60,11 +60,25 @@ amount and currency are kept too.
 | Method and path | Does |
 |---|---|
 | `GET /api/trips/:tripId/weather` | One forecast per trip day, plus the wet days. Days past the forecast window show the month's typical weather |
+| `POST /api/trips/:tripId/weather-swap` | Previews moving the weather-dependent activities off the wet days. Add `?apply=true` (or `{ "apply": true }`) to write the changes |
 | `GET /api/chat/quick-actions` | The suggestion chips shown above the chat input |
 | `GET /api/chat/session?trip_id=` | The saved conversation for a trip, or with no `trip_id` the general one |
 | `POST /api/chat/messages` | Sends `message` (and optional `trip_id`, `session_id`) and returns the reply |
 
-The assistant answers from the database, so it needs no AI key. It estimates
-the cost of a trip to any destination named in a message, and answers budget
-and weather questions from the open trip. It recognises requests to edit the
-day-by-day plan but does not make those edits yet.
+The assistant answers questions from the database, so it needs no AI key. It
+estimates the cost of a trip to any destination named in a message, and answers
+budget and weather questions from the open trip.
+
+It can also change the open trip's itinerary:
+
+- **"What if it rains?"** previews the rainy-day swap, and **"swap the rainy
+  days now"** applies it. Each outdoor activity on a wet day is replaced with an
+  indoor attraction that isn't on the plan yet, or traded with an indoor one
+  already booked on a dry day. This also needs no AI key.
+- **"Make it cheaper"**, **"add a day"**, **"vegetarian only"** and the other
+  edit requests send the message and the current plan to the AI planner and
+  save the result. Adding or removing a day moves the trip's end date too.
+  These need `GROQ_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`; without
+  one, or if the planner fails, the plan is left unchanged and the reply says so.
+
+Only the trip's owner can ask for an AI edit, since it replaces the whole plan.
