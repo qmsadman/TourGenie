@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Heart, MapPin, Loader2, Clock } from "lucide-react";
+import { Heart, MapPin, Loader2, Flag, Clock } from "lucide-react";
 import AppShell from "../components/AppShell";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
+import Overlay from "../components/ui/Overlay";
 import Button from "../components/ui/Button";
-import { communityApi } from "../lib/api";
+import { communityApi, reportApi } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
 const ALL = "All places";
 
+// Matches Report.REPORT_REASONS on the server — the category is what the
+// moderation queue filters and counts by; the free text is extra.
+const REPORT_REASONS = [
+  { value: "spam", label: "Spam or advertising" },
+  { value: "abuse", label: "Abusive or harassing" },
+  { value: "misinformation", label: "Misleading or wrong" },
+  { value: "off_topic", label: "Not about travel" },
+  { value: "unsafe", label: "Unsafe advice" },
+  { value: "other", label: "Something else" },
+];
 // Shown until the catalogue arrives, and if it can't be fetched at all.
 const FALLBACK_GROUPS = [
   { country: "Bangladesh", country_code: "BD", places: ["Cox's Bazar", "Sajek Valley", "Sundarbans"] },
@@ -30,6 +41,8 @@ function CommunityBody() {
   const [likingId, setLikingId] = useState(null);
   // FR-23 — what happened to a post the rules held, and the report dialog.
   const [heldNotice, setHeldNotice] = useState("");
+  const [reporting, setReporting] = useState(null);
+  const [reported, setReported] = useState(() => new Set());
 
   // Every destination in the catalogue, not the three this page used to
   // hard-code — a post about any of the other 24 was unfilterable.
@@ -201,6 +214,19 @@ function CommunityBody() {
                   </Link>
                 )}
 
+                {/* Reporting is only offered on other people's posts — your
+                    own is yours to delete, not to report. */}
+                {user && String(p.user_id?._id || p.user_id) !== String(user.id || user._id) && (
+                  <button
+                    type="button"
+                    onClick={() => setReporting(p)}
+                    disabled={reported.has(p._id)}
+                    className="ml-auto inline-flex items-center gap-1.5 text-sm font-medium text-ink-500 hover:text-sunset-dark disabled:hover:text-ink-500 disabled:cursor-default"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    {reported.has(p._id) ? "Reported" : "Report"}
+                  </button>
+                )}
               </div>
             </div>
           ))
@@ -247,7 +273,95 @@ function CommunityBody() {
         </div>
       </aside>
 
+      {reporting && (
+        <ReportDialog
+          post={reporting}
+          onClose={() => setReporting(null)}
+          onDone={(id) => {
+            setReported((prev) => new Set(prev).add(id));
+            setReporting(null);
+            // Enough separate reports and the post comes off the feed, so
+            // reload rather than leaving a stale list behind.
+            load();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+// FR-23 — the traveller's side of moderation. One report per person per post;
+// a second attempt is refused by the server, and the button says so.
+function ReportDialog({ post, onClose, onDone }) {
+  const [reason, setReason] = useState("spam");
+  const [details, setDetails] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e) {
+    e.preventDefault();
+    setSending(true);
+    setError("");
+    try {
+      await reportApi.create({ target_type: "CommunityPost", target_id: post._id, reason, details });
+      onDone(post._id);
+    } catch (err) {
+      // 409 means "you already reported this", which is an answer, not a
+      // failure — the button ends up in the same place either way.
+      if (err.status === 409) return onDone(post._id);
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <Overlay open onClose={onClose} variant="adaptive" size="md" label="Report this post" dismissable={!sending}>
+      <form onSubmit={submit} className="p-6">
+        <h3 className="font-display text-lg text-ink-900 mb-1">Report this post</h3>
+        <p className="text-sm text-ink-600 mb-4">
+          A moderator reads every report. Nothing happens to the post until one of them decides.
+        </p>
+        <blockquote className="text-xs text-ink-900/70 bg-paper border border-sand rounded-lg px-3 py-2.5 mb-4 max-h-24 overflow-y-auto">
+          {post.content}
+        </blockquote>
+
+        {error && (
+          <p className="bg-sunset/10 border border-sunset/30 text-sunset-dark text-sm rounded-lg px-3 py-2 mb-4">{error}</p>
+        )}
+
+        <label className="block mb-3">
+          <span className="text-sm font-medium text-ink-600 mb-1.5 block">What's wrong with it?</span>
+          <select value={reason} onChange={(e) => setReason(e.target.value)} className="input">
+            {REPORT_REASONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block mb-5">
+          <span className="text-sm font-medium text-ink-600 mb-1.5 block">Anything to add? (optional)</span>
+          <textarea
+            rows={3}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+            placeholder="What a moderator should know."
+            className="w-full text-sm bg-paper border border-sand rounded-lg px-3 py-2.5 focus:outline-none focus:border-teal resize-none"
+          />
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="danger" loading={sending}>
+            Send report
+          </Button>
+        </div>
+      </form>
+    </Overlay>
   );
 }
 

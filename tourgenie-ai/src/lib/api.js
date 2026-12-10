@@ -177,6 +177,12 @@ export const communityApi = {
   like: (postId) => request(`/community/${postId}/like`, { method: "POST" }),
 };
 
+// FR-23 — a traveller flagging a post or review for the moderators.
+export const reportApi = {
+  create: (payload) => request("/reports", { method: "POST", body: payload }),
+  mine: () => request("/reports/mine"),
+};
+
 // FR-15 — the traveller's own travel documents.
 export const documentApi = {
   list: () => request("/documents"),
