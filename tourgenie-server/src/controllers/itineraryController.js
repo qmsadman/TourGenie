@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import ItineraryItem from "../models/ItineraryItem.js";
 import Attraction from "../models/Attraction.js";
+import Hotel from "../models/Hotel.js";
 import Destination from "../models/Destination.js";
 import { generateItineraryWithAI } from "../services/aiPlanner.js";
 import { searchFlights as searchTravelpayouts } from "../services/travelpayoutsFlights.js";
@@ -285,11 +286,27 @@ function staySegments(items, trip) {
 /**
  * The hotel the traveller picked for each city, by lower-cased city name.
  *
- * Hotels can't be picked yet, so this answers an empty map and no stay rows
- * are added. The Hotels catalogue fills it in.
+ * A single-city trip has one pick for the whole stay (trip.hotel_id); a
+ * multi-city trip has one per city (trip.hotel_selections). Picks are made on
+ * the Hotels page.
  */
-async function hotelsByCity() {
-  return new Map();
+async function hotelsByCity(trip) {
+  const byCity = new Map();
+  const idOf = (ref) => ref?._id || ref;
+
+  if (trip.multi_city && trip.hotel_selections?.length) {
+    const ids = trip.hotel_selections.map((s) => idOf(s.hotel_id)).filter(Boolean);
+    const hotels = await Hotel.find({ _id: { $in: ids } }).lean();
+    const byId = new Map(hotels.map((h) => [String(h._id), h]));
+    for (const selection of trip.hotel_selections) {
+      const hotel = byId.get(String(idOf(selection.hotel_id)));
+      if (hotel && selection.city) byCity.set(selection.city.toLowerCase(), hotel);
+    }
+  } else if (trip.hotel_id && trip.destination) {
+    const hotel = trip.hotel_id.name ? trip.hotel_id : await Hotel.findById(trip.hotel_id).lean();
+    if (hotel) byCity.set(trip.destination.toLowerCase(), hotel);
+  }
+  return byCity;
 }
 
 /**
@@ -324,6 +341,7 @@ export async function attachHotelStays(items, trip) {
       location: hotel.name,
       city: segment.city,
       category: "checkin",
+      hotel_id: hotel._id,
       est_cost: 0,
       notes: [hotel.address, `BDT ${money(rate)} per night, ${roomsLabel}`].filter(Boolean).join(" · "),
     });
@@ -335,6 +353,7 @@ export async function attachHotelStays(items, trip) {
       location: hotel.name,
       city: segment.city,
       category: "checkout",
+      hotel_id: hotel._id,
       est_cost: Math.round(rate * segment.nights * rooms),
       notes: `${nightsLabel} x ${roomsLabel} at BDT ${money(rate)} per night`,
     });
