@@ -122,3 +122,29 @@ export const authWriteLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   message: "Too many requests from this device. Wait a few minutes and try again.",
 });
+
+// ── Admin console ─────────────────────────────────────────────────────
+
+// Generous: a staff member paging through lists makes many reads a minute.
+export const adminReadLimiter = rateLimit({
+  name: "admin",
+  max: 300,
+  windowMs: 60 * 1000,
+  message: "Too many admin requests in the last minute. Wait a moment and try again.",
+});
+
+// Exports stream whole collections, so they are rationed.
+export const adminExportLimiter = rateLimit({
+  name: "export",
+  max: 10,
+  windowMs: 10 * 60 * 1000,
+  message: "That's ten exports in ten minutes. Wait a few minutes before downloading another.",
+});
+
+// Wrong passwords when a staff member re-confirms before a sensitive action.
+export const reauthLimiter = failureLimit({
+  name: "reauth",
+  max: 5,
+  windowMs: 15 * 60 * 1000,
+  message: "Too many incorrect password confirmations. Try again in a few minutes.",
+});

@@ -2,6 +2,9 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
+// Staff roles, least to most powerful. Travellers are everyone else.
+export const ROLES = ["traveler", "moderator", "admin", "owner"];
+
 export const protect = asyncHandler(async (req, res, next) => {
   const header = req.headers.authorization || "";
   if (!header.startsWith("Bearer ")) {
@@ -41,3 +44,18 @@ export const optionalAuth = asyncHandler(async (req, res, next) => {
   }
   next();
 });
+
+/**
+ * Lets the request through only for the given roles. Use after protect.
+ * The answer to anyone else is 403, not 404: the route exists, and saying so
+ * costs nothing since every staff route sits under /api/admin anyway.
+ */
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user) return res.status(401).json({ message: "Please log in to continue" });
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ message: "You don't have permission to do that" });
+    }
+    next();
+  };
+}
