@@ -2,6 +2,10 @@ import mongoose from "mongoose";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
 import ClimateNormal from "../models/ClimateNormal.js";
+import CostBenchmark from "../models/CostBenchmark.js";
+import Attraction from "../models/Attraction.js";
+import Hotel from "../models/Hotel.js";
+import { findJourney } from "../services/journeyFinder.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 function escapeRegex(value) {
@@ -131,3 +135,105 @@ function formatMonthRanges(monthNumbers) {
     .map(([a, b]) => (a === b ? MONTH_ABBR[a - 1] : `${MONTH_ABBR[a - 1]} – ${MONTH_ABBR[b - 1]}`))
     .join(", ");
 }
+
+// ── Side-by-side comparison ──────────────────────────────────────────
+// GET /api/destinations/compare?slugs=coxs-bazar,sajek-valley&origin=Dhaka
+//
+// One request rather than five per destination: the page needs climate,
+// cost tiers, the journey from the traveller's origin, and a sense of what
+// there is to do, all at once.
+export const compareDestinations = asyncHandler(async (req, res) => {
+  const slugs = String(req.query.slugs || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 4); // four columns is already more than fits on a phone
+
+  if (slugs.length === 0) {
+    return res.status(400).json({ message: "slugs is required, e.g. ?slugs=coxs-bazar,sajek-valley" });
+  }
+
+  const destinations = await Destination.find({ slug: { $in: slugs }, is_active: true }).lean();
+  if (destinations.length === 0) {
+    return res.status(404).json({ message: "No matching destinations" });
+  }
+  // Preserve the order the caller asked for — the columns should not reshuffle.
+  destinations.sort((a, b) => slugs.indexOf(a.slug) - slugs.indexOf(b.slug));
+
+  const ids = destinations.map((d) => d._id);
+  const origin = req.query.origin?.trim();
+
+  const [climate, benchmarks, attractionStats, hotelStats, journeys] = await Promise.all([
+    ClimateNormal.find({ destination_id: { $in: ids } }).sort({ month: 1 }).lean(),
+    CostBenchmark.find({ destination_id: { $in: ids } }).lean(),
+    Attraction.aggregate([
+      { $match: { destination_id: { $in: ids }, is_active: true } },
+      { $sort: { popularity: -1 } },
+      {
+        $group: {
+          _id: "$destination_id",
+          count: { $sum: 1 },
+          free_count: { $sum: { $cond: ["$is_free", 1, 0] } },
+          top: { $push: { name: "$name", category: "$category", entry_fee: "$entry_fee" } },
+        },
+      },
+      { $project: { count: 1, free_count: 1, top: { $slice: ["$top", 3] } } },
+    ]),
+    Hotel.aggregate([
+      { $match: { destination_id: { $in: ids }, is_active: true } },
+      {
+        $group: {
+          _id: "$destination_id",
+          count: { $sum: 1 },
+          min_price: { $min: "$price_per_night" },
+          max_price: { $max: "$price_per_night" },
+          avg_rating: { $avg: "$rating" },
+        },
+      },
+    ]),
+    origin
+      ? Promise.all(destinations.map((d) => findJourney(origin, d.name)))
+      : Promise.resolve(destinations.map(() => null)),
+  ]);
+
+  const byDestination = (rows) => {
+    const map = new Map();
+    for (const row of rows) {
+      const key = String(row.destination_id || row._id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(row);
+    }
+    return map;
+  };
+
+  const climateMap = byDestination(climate);
+  const benchmarkMap = byDestination(benchmarks);
+  const attractionMap = new Map(attractionStats.map((r) => [String(r._id), r]));
+  const hotelMap = new Map(hotelStats.map((r) => [String(r._id), r]));
+
+  const columns = destinations.map((destination, index) => {
+    const key = String(destination._id);
+    const months = climateMap.get(key) || [];
+    const tiers = {};
+    for (const b of benchmarkMap.get(key) || []) {
+      tiers[b.tier] = {
+        per_day: Object.values(b.per_person_per_day).reduce((a, n) => a + n, 0),
+        breakdown: b.per_person_per_day,
+        hotel_range: b.hotel_price_range,
+        notes: b.notes,
+      };
+    }
+
+    return {
+      destination,
+      months,
+      climate_summary: climateSummary(months, destination),
+      cost: tiers,
+      attractions: attractionMap.get(key) || { count: 0, free_count: 0, top: [] },
+      hotels: hotelMap.get(key) || { count: 0, min_price: null, max_price: null, avg_rating: null },
+      journey: journeys[index] || null,
+    };
+  });
+
+  res.json({ origin: origin || null, columns });
+});

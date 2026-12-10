@@ -20,6 +20,7 @@ Run these from this directory.
 | `npm run seed:catalog` | Loads only the reference data |
 | `npm run seed:demo` | Loads only the demo account and trip |
 | `npm run seed:weather` | Regenerates the climate normals and the 180-day forecast window, and drops forecast days that have passed. Run it now and then so the window keeps reaching ahead |
+| `npm run images:upload` | Uploads place photographs to Cloudinary and records their URLs in `seed/data/placeImages.js`. Needs the `CLOUDINARY_*` variables; without photographs, cards show a gradient |
 | `npm run seed:validate` | Checks the seed data files for broken references, with no database needed |
 | `npm run db:verify` | Runs one query per feature against the database and reports pass or fail |
 
@@ -32,6 +33,7 @@ creating duplicates.
 | Method and path | Returns |
 |---|---|
 | `GET /api/destinations` | Active destinations plus the countries with their destination counts. Filters: `country_code`, `type`, `q`, `limit` |
+| `GET /api/destinations/compare?slugs=a,b&origin=Dhaka` | Up to four destinations side by side: climate, cost per day by tier, attractions, hotels, and the journey from `origin` |
 | `GET /api/destinations/:idOrSlug` | One destination |
 | `GET /api/destinations/:idOrSlug/climate` | The twelve monthly climate normals and a best-time-to-visit summary |
 | `GET /api/reference/countries` | Active countries for the register form's picker |
@@ -41,6 +43,16 @@ creating duplicates.
 
 `POST /api/auth/register` also accepts an optional `country_code`. It must
 match an active country. Without one, the account defaults to Bangladesh.
+
+## Hotels
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/hotels` | Hotels for a `city` or `destination_id`. Optional `sort` (`price` or `rating`) and `maxPrice`. With `check_in`, `check_out` and `guests` and a `STAYAPI_KEY`, live rates are fetched and cached for six hours; otherwise the seeded catalogue is used |
+| `POST /api/hotels/:id/select` | Signed in. Sets the hotel for `trip_id`; on a multi-city trip, for the given `city` |
+
+The chosen hotel is added to the itinerary as a check-in row and a check-out
+row. The whole stay is charged once, on the check-out row.
 
 ## Budget and expenses (signed in)
 
