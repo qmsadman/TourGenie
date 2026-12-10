@@ -16,7 +16,7 @@ Run these from this directory.
 
 | Script | What it does |
 |---|---|
-| `npm run seed` | Loads the reference data (countries, destinations, interest tags, cost benchmarks, expense categories, exchange rates, chat intents, climate and forecasts), then the demo account and trip |
+| `npm run seed` | Loads the reference data (countries, destinations, interest tags, cost benchmarks, expense categories, exchange rates, chat intents, climate and forecasts, hotels, packing templates, nearby services), then the demo account and trip, and the demo travellers' community posts and reviews |
 | `npm run seed:catalog` | Loads only the reference data |
 | `npm run seed:demo` | Loads only the demo account and trip |
 | `npm run seed:weather` | Regenerates the climate normals and the 180-day forecast window, and drops forecast days that have passed. Run it now and then so the window keeps reaching ahead |
@@ -53,6 +53,33 @@ match an active country. Without one, the account defaults to Bangladesh.
 
 The chosen hotel is added to the itinerary as a check-in row and a check-out
 row. The whole stay is charged once, on the check-out row.
+
+## Community, reviews and nearby services
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/community` | The feed, newest first, optionally for one `place`. Readable signed out; signed in, it also marks your likes and shows your own posts awaiting moderation |
+| `GET /api/community/places` | The places a post can be filed under, grouped by country |
+| `POST /api/community` | Signed in. Posts `place` and `content` |
+| `POST /api/community/:id/like` | Signed in. Likes the post, or takes the like back |
+| `GET /api/reviews/attraction/:attractionId` | Approved reviews of one attraction |
+| `POST /api/reviews` | Signed in. Reviews an attraction: `attraction_id`, `rating` (1–5), `comment` |
+| `GET /api/nearby?city=` | Restaurants, ATMs, pharmacies and other services in a city, or near `lat` and `lng` within `radius_km`. Optional `category` |
+
+A new post or review is held for moderation instead of going live if it
+contains a link or a watched word, or if it is the first post from an account
+less than a day old. Its author still sees it, marked as held.
+
+## Travel documents and packing (signed in)
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/documents` | Your travel documents |
+| `POST /api/documents` | Adds one: `type`, `title`, `file_url`, optional `expiry_date` |
+| `DELETE /api/documents/:id` | Removes one of yours |
+| `GET /api/trips/:tripId/packing-list` | The trip's packing list, or `null` before one is generated |
+| `POST /api/trips/:tripId/packing-list/generate` | Builds the list from the trip's length, party size and forecast |
+| `PATCH /api/trips/:tripId/packing-list/items` | Ticks or unticks one item: `category`, `name`, `checked` |
 
 ## Budget and expenses (signed in)
 

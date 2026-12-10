@@ -30,6 +30,18 @@ import Airport from "../models/Airport.js";
 import FlightOption from "../models/FlightOption.js";
 import Route from "../models/Route.js";
 import CarbonFactor from "../models/CarbonFactor.js";
+import NearbyService from "../models/NearbyService.js";
+import PackingTemplate from "../models/PackingTemplate.js";
+import CommunityPost from "../models/CommunityPost.js";
+import Review from "../models/Review.js";
+import { packingTemplates } from "./data/packingTemplates.js";
+import { namedServices, generateAreaServices } from "./data/nearbyServices.js";
+import {
+  users as demoUsers,
+  communityPosts as demoPosts,
+  reviews as demoReviews,
+  DEMO_PASSWORD,
+} from "./data/demoContent.js";
 import { chatIntents } from "./data/chatIntents.js";
 import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
 import { countries } from "./data/countries.js";
@@ -219,6 +231,29 @@ async function seedTravelCatalog() {
   console.log(`Flight schedules: ${flightOptions.length}`);
   console.log(`Routes:         ${routes.length} with polylines and turn-by-turn legs`);
   console.log(`Carbon factors: ${carbonFactors.length} (${carbonCount} written)`);
+
+  // Packing templates are upserted by code. Nearby services carry no stable
+  // key and nothing points at them, so they are replaced wholesale: the named
+  // ones from the catalogue, plus a generated set for every destination the
+  // catalogue has no named services for.
+  const packingCount = await upsertAll(PackingTemplate, packingTemplates, "code");
+  const covered = new Set(namedServices.map((n) => n.destination_slug));
+  const seededDestinations = await Destination.find({}, "slug name lat_lng").lean();
+  const serviceRows = [
+    ...namedServices,
+    ...seededDestinations.filter((d) => !covered.has(d.slug)).flatMap(generateAreaServices),
+  ].map(({ destination_slug, ...n }) => ({
+    ...n,
+    destination_id: destBySlug.get(destination_slug) || null,
+    ...(Number.isFinite(n.lat_lng?.lat) && Number.isFinite(n.lat_lng?.lng)
+      ? { location: { type: "Point", coordinates: [n.lat_lng.lng, n.lat_lng.lat] } }
+      : {}),
+  }));
+  await NearbyService.deleteMany({});
+  await NearbyService.insertMany(serviceRows);
+
+  console.log(`Packing templates: ${packingTemplates.length} (${packingCount} written)`);
+  console.log(`Nearby services: ${serviceRows.length}`);
 }
 
 // FR-11 — monthly climate normals per destination, and a rolling daily
@@ -290,6 +325,72 @@ async function seedDemo() {
 
   console.log(`Demo account:   ${demoEmail}`);
   console.log("Demo trip:      Cox's Bazar weekend");
+
+  await seedCommunity();
+}
+
+const DAY_MS = 86400000;
+const daysAgo = (n) => new Date(Date.now() - n * DAY_MS);
+
+// The travellers who wrote the demo posts and reviews, then the posts and
+// reviews themselves. Staff accounts are left to the admin seed. Rerunning
+// replaces these users' posts and reviews rather than duplicating them.
+async function seedCommunity() {
+  const travellers = demoUsers.filter((u) => u.role === "traveler");
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const idByEmail = new Map();
+  for (const u of travellers) {
+    const user = await User.findOneAndUpdate(
+      { email: u.email },
+      {
+        $setOnInsert: {
+          name: u.name,
+          email: u.email,
+          password_hash: passwordHash,
+          role: "traveler",
+          email_verified: Boolean(u.email_verified),
+          country: u.country || "Bangladesh",
+          country_code: u.country === "Thailand" ? "TH" : "BD",
+          is_active: u.is_active !== false,
+        },
+      },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+    );
+    idByEmail.set(u.email, user._id);
+  }
+  const authorIds = [...idByEmail.values()];
+
+  const destinationByName = new Map(
+    (await Destination.find({}, "name").lean()).map((d) => [d.name.toLowerCase(), d._id]),
+  );
+  await CommunityPost.deleteMany({ user_id: { $in: authorIds } });
+  const posts = demoPosts
+    .filter((p) => idByEmail.has(p.user_email))
+    .map(({ user_email, days_ago, ...p }) => ({
+      ...p,
+      user_id: idByEmail.get(user_email),
+      destination_id: destinationByName.get(p.place.toLowerCase()) || null,
+      created_at: daysAgo(days_ago),
+      moderation_status: "approved",
+    }));
+  await CommunityPost.insertMany(posts);
+
+  const attractionBySlug = new Map(
+    (await Attraction.find({}, "slug").lean()).filter((a) => a.slug).map((a) => [a.slug, a._id]),
+  );
+  await Review.deleteMany({ user_id: { $in: authorIds } });
+  const reviews = demoReviews
+    .filter((r) => idByEmail.has(r.user_email) && attractionBySlug.has(r.attraction_slug))
+    .map(({ user_email, attraction_slug, days_ago, ...r }) => ({
+      ...r,
+      user_id: idByEmail.get(user_email),
+      attraction_id: attractionBySlug.get(attraction_slug),
+      created_at: daysAgo(days_ago),
+      moderation_status: "approved",
+    }));
+  await Review.insertMany(reviews);
+
+  console.log(`Community:      ${travellers.length} travellers, ${posts.length} posts, ${reviews.length} reviews`);
 }
 
 try {
