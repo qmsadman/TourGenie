@@ -34,6 +34,7 @@ import NearbyService from "../models/NearbyService.js";
 import PackingTemplate from "../models/PackingTemplate.js";
 import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
+import AppSetting from "../models/AppSetting.js";
 import { packingTemplates } from "./data/packingTemplates.js";
 import { namedServices, generateAreaServices } from "./data/nearbyServices.js";
 import {
@@ -41,6 +42,7 @@ import {
   communityPosts as demoPosts,
   reviews as demoReviews,
   DEMO_PASSWORD,
+  ADMIN_PASSWORD,
 } from "./data/demoContent.js";
 import { chatIntents } from "./data/chatIntents.js";
 import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
@@ -53,6 +55,7 @@ import {
   exchangeRates,
   expenseCategories,
   interestTags,
+  appSettings,
 } from "./data/reference.js";
 import { validateCatalog } from "./validateCatalog.js";
 
@@ -106,6 +109,14 @@ async function seedCatalog() {
 
   const countryCount = await upsertAll(Country, countries, "code");
   const tagCount = await upsertAll(InterestTag, interestTags, "code");
+  // Settings are inserted once and never overwritten: after the first seed
+  // they belong to whoever runs the admin console.
+  let settingCount = 0;
+  for (const setting of appSettings) {
+    const result = await AppSetting.updateOne({ key: setting.key }, { $setOnInsert: setting }, { upsert: true });
+    settingCount += result.upsertedCount;
+  }
+  console.log(`App settings:   ${appSettings.length} (${settingCount} new)`);
   const destinationCount = await upsertAll(
     Destination,
     destinations.map((d) => {
@@ -327,6 +338,32 @@ async function seedDemo() {
   console.log("Demo trip:      Cox's Bazar weekend");
 
   await seedCommunity();
+  await seedStaff();
+}
+
+// The demo staff account, so the admin console can be tried straight away.
+// Created once with the demo password; a changed password is left alone.
+async function seedStaff() {
+  const staff = demoUsers.filter((u) => u.role !== "traveler");
+  for (const u of staff) {
+    await User.updateOne(
+      { email: u.email },
+      {
+        $setOnInsert: {
+          name: u.name,
+          email: u.email,
+          password_hash: await bcrypt.hash(ADMIN_PASSWORD, 10),
+          role: u.role,
+          email_verified: true,
+          is_active: true,
+          country: "Bangladesh",
+          country_code: "BD",
+        },
+      },
+      { upsert: true },
+    );
+  }
+  console.log(`Staff:          ${staff.map((u) => `${u.email} (${u.role})`).join(", ")}`);
 }
 
 const DAY_MS = 86400000;

@@ -14,7 +14,10 @@
     "seed:validate": "node src/seed/validateCatalog.js",
     "db:verify": "node src/scripts/verify.js",
     "test": "node --test test/*.test.js",
-    "images:upload": "node src/scripts/uploadPlaceImages.js"
+    "images:upload": "node src/scripts/uploadPlaceImages.js",
+    "make-owner": "node src/scripts/makeOwner.js",
+    "set-password": "node src/scripts/setPassword.js",
+    "db:orphans": "node src/scripts/findOrphans.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

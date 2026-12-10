@@ -21,6 +21,9 @@ Run these from this directory.
 | `npm run seed:demo` | Loads only the demo account and trip |
 | `npm run seed:weather` | Regenerates the climate normals and the 180-day forecast window, and drops forecast days that have passed. Run it now and then so the window keeps reaching ahead |
 | `npm run images:upload` | Uploads place photographs to Cloudinary and records their URLs in `seed/data/placeImages.js`. Needs the `CLOUDINARY_*` variables; without photographs, cards show a gradient |
+| `npm run make-owner -- someone@example.com` | Gives an existing account the owner role, which can manage staff |
+| `npm run set-password -- someone@example.com "NewPassw0rd"` | Sets an account's password from the command line |
+| `npm run db:orphans` | Reports records whose user or trip no longer exists. Add `-- --fix` to delete them |
 | `npm run seed:validate` | Checks the seed data files for broken references, with no database needed |
 | `npm run db:verify` | Runs one query per feature against the database and reports pass or fail |
 
@@ -121,3 +124,33 @@ It can also change the open trip's itinerary:
   one, or if the planner fails, the plan is left unchanged and the reply says so.
 
 Only the trip's owner can ask for an AI edit, since it replaces the whole plan.
+
+## Admin console (staff only)
+
+Everything under `/api/admin` needs a signed-in moderator, admin or owner.
+Moderators can read and moderate; admins can also change the catalogue and
+accounts; only the owner can change roles and settings. The seed creates one
+owner, `admin@tourgenie.ai` with the password `Admin123!`. Change it after the
+first sign-in.
+
+| Area | Endpoints |
+|---|---|
+| Overview | `GET /analytics`, `/analytics/trends`, `/attention`, `/health`, `/search?q=` |
+| Accounts | `GET /users`, `/users/:id`, `/users/:id/footprint`; `PATCH /users/:id/status`, `/users/:id/role`; `DELETE /users/:id`; `POST /users/:id/restore`, `/users/:id/anonymise` |
+| Trips | `GET /trips`, `/trips/:id` |
+| Catalogue | `GET`, `POST`, `PATCH`, `DELETE` on `/catalogue/:resource` (destinations, hotels, attractions, packing templates and more), with restore and bulk actions |
+| Moderation | `GET /moderation/queue`, `/moderation/stats`, `/reports`; `PATCH /reports/:id`, `/community-posts/:id/moderate`, `/reviews/:id/moderate` |
+| Notes, audit, exports | `GET`, `POST`, `PATCH`, `DELETE` on `/notes`; `GET /audit-logs`, `/exports`, `/exports/:report` |
+| Settings | `GET /settings`; `PATCH /settings/:key` |
+
+Changing a role, anonymising an account, or a permanent delete needs the
+password again: `POST /api/admin/reauth` with `{ "password" }` returns a
+token valid for two minutes, sent back in the `x-reauth-token` header. Every
+change is written to the audit log.
+
+Travellers report a post or review with `POST /api/reports` (`target_type`,
+`target_id`, `reason`); `GET /api/reports/mine` lists their own reports.
+
+Bookings, notifications and trip sharing arrive in later weeks. Until their
+models exist, the admin pages for them list nothing and refuse changes (see
+`src/utils/laterModel.js`).
