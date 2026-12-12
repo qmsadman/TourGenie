@@ -53,13 +53,16 @@ export function consumeSessionExpiredNotice() {
   }
 }
 
-async function request(path, { method = "GET", body, auth = true } = {}) {
+async function request(path, { method = "GET", body, auth = true, reauthToken } = {}) {
   const token = getToken();
   const response = await fetch(`${API_URL}${path}`, {
     method,
     headers: {
       "Content-Type": "application/json",
       ...(auth && token ? { Authorization: `Bearer ${token}` } : {}),
+      // The two-minute confirmation from POST /admin/reauth. A handful of admin
+      // actions ask for the password again and won't run without it.
+      ...(reauthToken ? { "x-reauth-token": reauthToken } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -239,4 +242,205 @@ export const chatApi = {
       method: "POST",
       body: { message, trip_id: tripId || undefined, session_id: sessionId || undefined },
     }),
+};
+
+// A file, not JSON. The admin exports stream CSV straight from a cursor, so
+// they can't go through request() — but they still need the bearer token, and
+// a plain <a href> can't carry one.
+async function downloadFile(path, fallbackName, { reauthToken } = {}) {
+  const token = getToken();
+  const res = await fetch(`${API_URL}${path}`, {
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(reauthToken ? { "x-reauth-token": reauthToken } : {}),
+    },
+  });
+
+  if (!res.ok) {
+    // An error before the stream starts is still JSON.
+    let message = `Request failed with status ${res.status}`;
+    try {
+      message = (await res.json())?.message || message;
+    } catch {
+      // Not JSON — keep the status line.
+    }
+    if (res.status === 401 && token) endExpiredSession();
+    const error = new Error(message);
+    error.status = res.status;
+    throw error;
+  }
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const named = /filename="([^"]+)"/.exec(disposition);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = named?.[1] || fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+  return { filename: a.download, bytes: blob.size };
+}
+
+function adminList(resource, params = {}) {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v !== "" && v !== null && v !== undefined)
+  ).toString();
+  return request(`/admin/${resource}${qs ? `?${qs}` : ""}`);
+}
+
+export const adminApi = {
+  // Confirms the admin's own password and returns a short-lived token for
+  // role changes, account deletion and exports carrying email addresses. It
+  // is deliberately not cached: each of those prompts asks again.
+  reauth: (password) => request("/admin/reauth", { method: "POST", body: { password } }),
+  // FR-24 — the rolled-up history behind the headline counters, for the charts.
+  analyticsTimeseries: (period = "month", limit) => {
+    const qs = new URLSearchParams({ period, ...(limit && { limit }) }).toString();
+    return request(`/admin/analytics/timeseries?${qs}`);
+  },
+
+  analytics: () => request("/admin/analytics"),
+  // The time series, from AnalyticsSnapshot rather than counted live.
+  trends: ({ period = "day", limit } = {}) =>
+    request(`/admin/analytics/trends?period=${period}${limit ? `&limit=${limit}` : ""}`),
+  // The dashboard's work queue — counts of what is outstanding, and where
+  // each one is cleared.
+  attention: () => request("/admin/attention"),
+  auditLogs: (params) => adminList("audit-logs", params),
+  health: () => request("/admin/health"),
+
+  search: (q) => request(`/admin/search?q=${encodeURIComponent(q)}`),
+
+  users: (params) => adminList("users", params),
+  userDetail: (id) => request(`/admin/users/${id}`),
+  userFootprint: (id) => request(`/admin/users/${id}/footprint`),
+  setUserStatus: (id, is_active, reason) =>
+    request(`/admin/users/${id}/status`, { method: "PATCH", body: { is_active, reason } }),
+  setUserRole: (id, role, reason, reauthToken) =>
+    request(`/admin/users/${id}/role`, { method: "PATCH", body: { role, reason }, reauthToken }),
+  // Soft by default and reversible; `hard` runs the cascade and is what the
+  // password confirmation is for.
+  deleteUser: (id, reason, { hard = false, reauthToken } = {}) =>
+    request(`/admin/users/${id}${hard ? "?hard=true" : ""}`, { method: "DELETE", body: { reason }, reauthToken }),
+  restoreUser: (id, reason) => request(`/admin/users/${id}/restore`, { method: "POST", body: { reason } }),
+  // Keeps the trips and bookings, removes the person.
+  anonymiseUser: (id, reason, reauthToken) =>
+    request(`/admin/users/${id}/anonymise`, { method: "POST", body: { reason }, reauthToken }),
+
+  trips: (params) => adminList("trips", params),
+  tripDetail: (id) => request(`/admin/trips/${id}`),
+
+  // Support context on a traveller or a trip — what an admin knew, as
+  // opposed to what they did, which is the audit log's job.
+  notes: {
+    list: (target_type, target_id) =>
+      request(`/admin/notes?target_type=${target_type}&target_id=${target_id}`),
+    create: (payload) => request("/admin/notes", { method: "POST", body: payload }),
+    update: (id, payload) => request(`/admin/notes/${id}`, { method: "PATCH", body: payload }),
+    remove: (id) => request(`/admin/notes/${id}`, { method: "DELETE" }),
+  },
+
+  bookings: (params) => adminList("bookings", params),
+  cancelBooking: (id, reason) => request(`/admin/bookings/${id}/cancel`, { method: "PATCH", body: { reason } }),
+  hotelBookings: (params) => adminList("hotel-bookings", params),
+  cancelHotelBooking: (id, reason) =>
+    request(`/admin/hotel-bookings/${id}/cancel`, { method: "PATCH", body: { reason } }),
+  seatMap: (transport_id, date) =>
+    request(`/admin/bookings/seat-map?transport_id=${transport_id}&date=${encodeURIComponent(String(date || "").slice(0, 10))}`),
+
+  // The catalogue: seven collections, one set of routes. Deleting is soft by
+  // default — pass { hard: true } only after reading the references.
+  catalogue: {
+    list: (resource, params) => adminList(`catalogue/${resource}`, params),
+    create: (resource, payload) => request(`/admin/catalogue/${resource}`, { method: "POST", body: payload }),
+    update: (resource, id, payload) =>
+      request(`/admin/catalogue/${resource}/${id}`, { method: "PATCH", body: payload }),
+    remove: (resource, id, { reason, hard } = {}) =>
+      request(`/admin/catalogue/${resource}/${id}${hard ? "?hard=true" : ""}`, {
+        method: "DELETE",
+        body: { reason },
+      }),
+    restore: (resource, id, reason) =>
+      request(`/admin/catalogue/${resource}/${id}/restore`, { method: "POST", body: { reason } }),
+    references: (resource, id) => request(`/admin/catalogue/${resource}/${id}/references`),
+    bulk: (resource, ids, action, reason) =>
+      request(`/admin/catalogue/${resource}/bulk`, { method: "POST", body: { ids, action, reason } }),
+    rateCache: () => request("/admin/catalogue/hotel-rates"),
+    clearRateCache: (city) =>
+      request(`/admin/catalogue/hotel-rates${city ? `?city=${encodeURIComponent(city)}` : ""}`, {
+        method: "DELETE",
+      }),
+  },
+
+  // The three screens that already had bespoke forms keep their method names
+  // and now go through the shared catalogue routes.
+  createAttraction: (payload) => request("/admin/catalogue/attractions", { method: "POST", body: payload }),
+  updateAttraction: (id, payload) =>
+    request(`/admin/catalogue/attractions/${id}`, { method: "PATCH", body: payload }),
+  deleteAttraction: (id) => request(`/admin/catalogue/attractions/${id}`, { method: "DELETE" }),
+  attractions: (params) => adminList("catalogue/attractions", params),
+
+  transport: (params) => adminList("catalogue/transport", params),
+  createTransport: (payload) => request("/admin/catalogue/transport", { method: "POST", body: payload }),
+  updateTransport: (id, payload) => request(`/admin/catalogue/transport/${id}`, { method: "PATCH", body: payload }),
+  deleteTransport: (id) => request(`/admin/catalogue/transport/${id}`, { method: "DELETE" }),
+
+  hotels: (params) => adminList("catalogue/hotels", params),
+  createHotel: (payload) => request("/admin/catalogue/hotels", { method: "POST", body: payload }),
+  updateHotel: (id, payload) => request(`/admin/catalogue/hotels/${id}`, { method: "PATCH", body: payload }),
+  deleteHotel: (id) => request(`/admin/catalogue/hotels/${id}`, { method: "DELETE" }),
+
+  communityPosts: (params) => adminList("community-posts", params),
+  moderatePost: (id, action, reason) =>
+    request(`/admin/community-posts/${id}/moderate`, { method: "PATCH", body: { action, reason } }),
+  reviews: (params) => adminList("reviews", params),
+  moderateReview: (id, action, reason) =>
+    request(`/admin/reviews/${id}/moderate`, { method: "PATCH", body: { action, reason } }),
+
+  // FR-23 — the queue: content the posting rules held, plus anything a
+  // traveller reported. `action` is approve | hide | unhide | remove and goes
+  // through the same two endpoints as the lists above.
+  moderationQueue: (limit = 25) => request(`/admin/moderation/queue?limit=${limit}`),
+  moderationStats: () => request("/admin/moderation/stats"),
+  reports: (params) => adminList("reports", params),
+  resolveReport: (id, status, resolution) =>
+    request(`/admin/reports/${id}`, { method: "PATCH", body: { status, resolution } }),
+
+  // Configuration: the limits the app enforces, the copy of every
+  // notification, and the UI string tables. All three were seed-file-only.
+  settings: {
+    list: () => request("/admin/settings"),
+    update: (key, value, reason) =>
+      request(`/admin/settings/${encodeURIComponent(key)}`, { method: "PATCH", body: { value, reason } }),
+  },
+
+  notificationTemplates: {
+    list: () => request("/admin/notification-templates"),
+    create: (payload) => request("/admin/notification-templates", { method: "POST", body: payload }),
+    update: (id, payload) => request(`/admin/notification-templates/${id}`, { method: "PATCH", body: payload }),
+    remove: (id, reason) =>
+      request(`/admin/notification-templates/${id}`, { method: "DELETE", body: { reason } }),
+  },
+
+  translations: {
+    list: () => request("/admin/translations"),
+    // Flattened to dotted keys with the English text beside each one.
+    get: (lang) => request(`/admin/translations/${lang}`),
+    // Send only the keys being changed — the whole table would let two
+    // people editing at once overwrite each other silently.
+    update: (lang, payload) => request(`/admin/translations/${lang}`, { method: "PATCH", body: payload }),
+  },
+
+  // Streamed CSV, built server-side. Personal columns are opt-in and every
+  // download writes an audit entry.
+  exports: {
+    list: () => request("/admin/exports"),
+    run: (report, { includePersonal = false, reauthToken } = {}) =>
+      downloadFile(
+        `/admin/exports/${report}${includePersonal ? "?include_personal=true" : ""}`,
+        `tourgenie-${report}.csv`,
+        { reauthToken }
+      ),
+  },
 };
