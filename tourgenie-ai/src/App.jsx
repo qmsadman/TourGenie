@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import AttractionPicker from "./pages/AttractionPicker";
 import Budget from "./pages/Budget";
@@ -16,6 +17,10 @@ import Hotels from "./pages/Hotels";
 import Community from "./pages/Community";
 import Documents from "./pages/Documents";
 import ProtectedRoute from "./components/ProtectedRoute";
+
+// Fourteen tabs only staff ever open: loaded on demand so travellers don't
+// download it.
+const Admin = lazy(() => import("./pages/Admin"));
 
 export default function App() {
   return (
@@ -77,6 +82,17 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Chat />
+            </ProtectedRoute>
+          }
+        />
+        {/* Staff only; the page itself sends anyone else to the dashboard. */}
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={<p className="p-10 text-sm text-ink-600">Loading the admin console…</p>}>
+                <Admin />
+              </Suspense>
             </ProtectedRoute>
           }
         />

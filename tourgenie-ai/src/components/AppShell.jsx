@@ -1,7 +1,10 @@
 import { Link, NavLink } from "react-router-dom";
-import { Compass, LogOut } from "lucide-react";
+import { Compass, LogOut, ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import ChatDock from "./ChatDock";
+import CommandPalette from "./CommandPalette";
+
+const STAFF_ROLES = ["moderator", "admin", "owner"];
 
 const NAV_LINKS = [
   { to: "/dashboard", label: "Dashboard" },
@@ -45,6 +48,14 @@ export default function AppShell({ title, subtitle, children }) {
             </nav>
           </div>
           <div className="flex items-center gap-4 shrink-0">
+            {STAFF_ROLES.includes(user?.role) && (
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-dark hover:text-ink-900"
+              >
+                <ShieldCheck className="w-4 h-4" /> <span className="hidden sm:inline">Admin console</span>
+              </Link>
+            )}
             <span className="hidden lg:inline text-sm text-ink-600">{user?.name}</span>
             <button
               type="button"
@@ -65,6 +76,8 @@ export default function AppShell({ title, subtitle, children }) {
       </main>
       {/* The assistant, one tap away on every signed-in page. */}
       {user && <ChatDock />}
+      {/* Ctrl/Cmd-K: every screen and trip a few keystrokes away. */}
+      {user && <CommandPalette />}
     </div>
   );
 }
