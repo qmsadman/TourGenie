@@ -4,6 +4,7 @@ import AppShell from "../components/AppShell";
 import { NoTripState } from "../components/ui/States";
 import { CardSkeleton } from "../components/Skeleton";
 import Money from "../components/Money";
+import HotelBookingModal from "../components/HotelBookingModal";
 import { tripsApi, hotelApi } from "../lib/api";
 import { useCurrentTrip } from "../context/TripContext";
 import PlaceImage from "../components/ui/PlaceImage";
@@ -33,6 +34,8 @@ export default function Hotels() {
   const [selectingId, setSelectingId] = useState(null);
   const [selectedHotelId, setSelectedHotelId] = useState(null);
   const localCurrency = trip?.destination_id?.currency;
+  const [bookingHotel, setBookingHotel] = useState(null);
+  const [bookedHotelIds, setBookedHotelIds] = useState([]);
 
   // The stay the prices are for. Without these the API can only quote a rate
   // for no particular night, which is not a price anyone can act on — and a
@@ -266,6 +269,18 @@ export default function Hotels() {
                   </div>
                   <div className="mt-auto flex flex-col gap-1.5">
                     <button
+                      onClick={() => setBookingHotel(h)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold px-4 py-2.5 rounded-full bg-sunset hover:bg-sunset-dark text-ink-fixed transition-colors"
+                    >
+                      {bookedHotelIds.includes(h._id) ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" /> Booked — book again
+                        </>
+                      ) : (
+                        "Book (demo)"
+                      )}
+                    </button>
+                    <button
                       onClick={() => handleSelect(h._id)}
                       disabled={selectingId === h._id || isSelected}
                       className={`w-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold px-4 py-2 rounded-full transition-colors ${
@@ -291,6 +306,24 @@ export default function Hotels() {
           })}
         </div>
       )}
+      {bookingHotel && (
+
+        <HotelBookingModal
+
+          hotel={bookingHotel}
+
+          trip={trip}
+
+          localCurrency={localCurrency}
+
+          onClose={() => setBookingHotel(null)}
+
+          onBooked={(b) => setBookedHotelIds((prev) => [...new Set([...prev, b.hotel_id?._id || b.hotel_id])])}
+
+        />
+
+      )}
+
     </AppShell>
   );
 }
