@@ -1,7 +1,11 @@
 import { Link, NavLink } from "react-router-dom";
-import { Compass, LogOut } from "lucide-react";
+import { Compass, LogOut, Languages, Settings } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import ChatDock from "./ChatDock";
+import NotificationBell from "./NotificationBell";
+import ThemeToggle from "./ThemeToggle";
+import CommandPalette from "./CommandPalette";
+import { useLanguage } from "../context/LanguageContext";
 
 const NAV_LINKS = [
   { to: "/dashboard", label: "Dashboard" },
@@ -9,6 +13,7 @@ const NAV_LINKS = [
   { to: "/itinerary", label: "Itinerary" },
   { to: "/map", label: "Map" },
   { to: "/hotels", label: "Hotels" },
+  { to: "/booking", label: "Booking" },
   { to: "/budget", label: "Budget" },
   { to: "/weather", label: "Weather" },
   { to: "/chat", label: "Assistant" },
@@ -16,6 +21,30 @@ const NAV_LINKS = [
   { to: "/documents", label: "Documents" },
   { to: "/community", label: "Community" },
 ];
+
+// FR-17 — the language switcher. Languages come from the API; the choice is
+// remembered and applies instantly, right-to-left included.
+function LanguageSwitcher() {
+  const { lang, setLang, languages } = useLanguage();
+  if (languages.length < 2) return null;
+  return (
+    <label className="hidden md:flex items-center gap-1.5 text-sm text-ink-600 cursor-pointer">
+      <Languages className="w-4 h-4 text-teal-dark" />
+      <select
+        value={lang}
+        onChange={(e) => setLang(e.target.value)}
+        className="bg-transparent text-sm text-ink-900 focus:outline-none cursor-pointer"
+        aria-label="Language"
+      >
+        {languages.map((l) => (
+          <option key={l.lang} value={l.lang}>
+            {l.native_label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 export default function AppShell({ title, subtitle, children }) {
   const { user, logout } = useAuth();
@@ -44,7 +73,13 @@ export default function AppShell({ title, subtitle, children }) {
               ))}
             </nav>
           </div>
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
+            <LanguageSwitcher />
+            <ThemeToggle />
+            {user && <NotificationBell />}
+            <NavLink to="/settings" aria-label="Settings" title="Settings" className="text-ink-600 hover:text-ink-900">
+              <Settings className="w-4 h-4" />
+            </NavLink>
             <span className="hidden lg:inline text-sm text-ink-600">{user?.name}</span>
             <button
               type="button"
@@ -65,6 +100,8 @@ export default function AppShell({ title, subtitle, children }) {
       </main>
       {/* The assistant, one tap away on every signed-in page. */}
       {user && <ChatDock />}
+      {/* Ctrl/Cmd + K jumps to any page or trip. */}
+      {user && <CommandPalette />}
     </div>
   );
 }
