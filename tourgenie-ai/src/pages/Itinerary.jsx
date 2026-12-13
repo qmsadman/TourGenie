@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import Button from "../components/ui/Button";
 import { Link } from "react-router-dom";
-import { MapPin, MessageCircleMore, Wallet, ChevronDown, Loader2, Plus, X, Sparkles, AlertCircle, Landmark, AlertTriangle, GripVertical, Undo2, Route, Pencil, Eye } from "lucide-react";
+import { MapPin, MessageCircleMore, Wallet, ChevronDown, Loader2, Plus, X, Sparkles, AlertCircle, Building2, Landmark, AlertTriangle, Compass, Phone, Printer, GripVertical, Undo2, MailCheck, Route, Pencil, Users, Eye } from "lucide-react";
 import {
   DndContext, DragOverlay, PointerSensor, KeyboardSensor,
   useSensor, useSensors, closestCenter, pointerWithin,
@@ -21,8 +21,9 @@ import GenerationProgress from "../components/GenerationProgress";
 import RainyDayPlan from "../components/RainyDayPlan";
 import Money from "../components/Money";
 import Skeleton, { DayCardSkeleton, PanelSkeleton } from "../components/Skeleton";
-import { tripsApi, itineraryApi, weatherApi } from "../lib/api";
+import { tripsApi, itineraryApi, weatherApi, nearbyApi, notificationApi } from "../lib/api";
 import { cityStays, nightsByCity } from "../lib/tripCities";
+import ShareTripDialog from "../components/ShareTripDialog";
 import { useCurrentTrip } from "../context/TripContext";
 import { useChat } from "../context/ChatContext";
 import { useToast } from "../context/ToastContext";
@@ -30,6 +31,106 @@ import { useCurrency } from "../context/CurrencyContext";
 import PageHeroPanel from "../components/ui/PageHeroPanel";
 import DataRow from "../components/ui/DataRow";
 import Badge from "../components/ui/Badge";
+
+// FR-13 — "what's around me" for one itinerary day. Anchored on the day's
+// first catalogued attraction, falling back to the city center.
+const NEARBY_CATEGORIES = [
+  ["restaurant", "Food"],
+  ["cafe", "Cafés"],
+  ["atm", "ATMs"],
+  ["pharmacy", "Pharmacy"],
+  ["hospital", "Hospital"],
+  ["shopping", "Shops"],
+];
+
+function NearbySection({ dayItems, cityCoordinates, city }) {
+  const [category, setCategory] = useState(null);
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const exact = dayItems.find((i) => i.attraction_id?.lat_lng?.lat != null)?.attraction_id?.lat_lng;
+  const anchor = exact || cityCoordinates?.[city] || null;
+
+  function pick(cat) {
+    if (cat === category) {
+      setCategory(null);
+      return;
+    }
+    setCategory(cat);
+    setLoading(true);
+    setError("");
+    const query = anchor
+      ? { lat: anchor.lat, lng: anchor.lng, category: cat, radius_km: 8, limit: 6 }
+      : { city, category: cat, limit: 6 };
+    nearbyApi
+      .list(query)
+      .then(({ services }) => setResults(services))
+      .catch((err) => {
+        setResults([]);
+        setError(err.message);
+      })
+      .finally(() => setLoading(false));
+  }
+
+  if (!anchor && !city) return null;
+
+  return (
+    <div className="mt-5 pt-4 border-t border-sand">
+      <p className="text-xs font-semibold tracking-wide uppercase text-ink-500 mb-2 flex items-center gap-1.5">
+        <Compass className="w-3.5 h-3.5" /> Nearby{city ? ` in ${city}` : ""}
+      </p>
+      <div className="flex flex-wrap gap-1.5 mb-3">
+        {NEARBY_CATEGORIES.map(([cat, label]) => (
+          <button
+            key={cat}
+            onClick={() => pick(cat)}
+            className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
+              category === cat ? "bg-teal text-paper-fixed border-teal" : "border-sand text-ink-600 hover:border-teal/40"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {loading && (
+        <p className="text-sm text-ink-500 flex items-center gap-1.5">
+          <Loader2 className="w-3 h-3 animate-spin" /> Searching nearby…
+        </p>
+      )}
+      {error && <p className="text-sm text-sunset-dark">{error}</p>}
+      {!loading && category && results.length === 0 && !error && (
+        <p className="text-sm text-ink-500">Nothing catalogued in this category around here yet.</p>
+      )}
+      {!loading && results.length > 0 && (
+        <ul className="grid sm:grid-cols-2 gap-2">
+          {results.map((s) => (
+            <li key={s._id} className="bg-paper border border-sand rounded-xl px-3 py-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <p className="font-semibold text-ink-900 leading-snug">{s.name}</p>
+                {s.distance_m != null && (
+                  <span className="font-mono text-teal-dark shrink-0">
+                    {s.distance_m < 1000 ? `${s.distance_m}m` : `${(s.distance_m / 1000).toFixed(1)}km`}
+                  </span>
+                )}
+              </div>
+              <p className="text-ink-500 mt-0.5">
+                {[s.subcategory, s.area].filter(Boolean).join(" · ") || s.category}
+                {s.is_24h && <span className="text-teal-dark font-semibold"> · 24h</span>}
+              </p>
+              {s.phone && (
+                <p className="text-ink-500 mt-0.5 inline-flex items-center gap-1">
+                  <Phone className="w-3 h-3" /> {s.phone}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 
 // --- Drag-and-drop reordering (time-slot swap) -----------------------------
 //
@@ -130,6 +231,7 @@ function dayDate(startISO, day) {
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 }
 
+const CONFIRMED_DATE = { day: "numeric", month: "short", year: "numeric" };
 
 function isInternationalTrip(trip) {
   const originCountry = trip?.origin_destination_id?.country_code;
@@ -199,6 +301,7 @@ export default function Itinerary() {
   const [generating, setGenerating] = useState(false);
   const [activeDragId, setActiveDragId] = useState(null);
   const [reordering, setReordering] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   // FR-09 — the budget is edited in place here rather than sending the
   // traveller back to the Plan form to change one number.
   const [editingBudget, setEditingBudget] = useState(false);
@@ -209,6 +312,7 @@ export default function Itinerary() {
   // Snapshot taken before an optimistic reorder so a failed save can roll the
   // list back instead of leaving the screen disagreeing with the database.
   const [undoSnapshot, setUndoSnapshot] = useState(null);
+  const [sharing, setSharing] = useState(false);
 
   const sensors = useSensors(
     // A small activation distance keeps a tap on the transport buttons inside
@@ -264,6 +368,9 @@ export default function Itinerary() {
       setCityCoordinates(city_coordinates || {});
       setOpenDay(generated[0]?.day || 1);
       loadWeather(currentTripId); // the cities per day may have changed
+      // A fresh plan sets itinerary_generated_at and changes which cities
+      // the weather rules read, so both of those become answerable now.
+      notificationApi.refresh().catch(() => {});
     } catch (err) {
       setError(err.message);
     } finally {
@@ -364,6 +471,28 @@ export default function Itinerary() {
       setError(`Couldn't undo — ${err.message}`);
     } finally {
       setReordering(false);
+    }
+  }
+
+  // FR-03 — confirm the trip and have the plan emailed as a PDF. The server
+  // answers before it sends, so the toast promises a mail on its way rather
+  // than one that has landed.
+  async function handleConfirmTrip() {
+    setConfirming(true);
+    setError("");
+    try {
+      const { trip: confirmed, email } = await tripsApi.confirm(currentTripId);
+      setTrip(confirmed);
+      refreshCurrentTrip(); // the sidebar card shows trip status
+      if (email.queued) {
+        toast.success("Trip confirmed", `Your plan is on its way to ${email.to} as a PDF.`);
+      } else {
+        toast.info("Trip confirmed", "The confirmation email was already sent for this trip.");
+      }
+    } catch (err) {
+      toast.error("Couldn't confirm this trip", err.message);
+    } finally {
+      setConfirming(false);
     }
   }
 
@@ -546,6 +675,13 @@ export default function Itinerary() {
     <AppShell
       title={trip ? trip.title || `${trip.destination} Itinerary` : "Itinerary"}
       titleId={trip ? `trip-title-${trip._id}` : undefined}
+      actions={
+        trip && isTripOwner ? (
+          <Button variant="secondary" size="sm" icon={Users} onClick={() => setSharing(true)}>
+            Share
+          </Button>
+        ) : null
+      }
       subtitle={
         trip
           ? [
@@ -558,6 +694,15 @@ export default function Itinerary() {
           : ""
       }
     >
+      {trip && isTripOwner && (
+        <ShareTripDialog
+          open={sharing}
+          onClose={() => setSharing(false)}
+          tripId={trip._id}
+          tripName={trip.title || trip.destination}
+        />
+      )}
+
       {/* A shared trip looks exactly like your own, so it has to say that it
           isn't — before someone reaches for a control that isn't there. */}
       {trip && !isTripOwner && (
@@ -815,6 +960,11 @@ export default function Itinerary() {
                       ))}
                     </ul>
                     </SortableContext>
+                    <NearbySection
+                      dayItems={dayItems}
+                      cityCoordinates={cityCoordinates}
+                      city={weatherByDay[day]?.city || dayCities[0] || (trip?.multi_city ? trip?.entry_city : trip?.destination)}
+                    />
                   </div>
                 )}
               </div>
@@ -841,6 +991,12 @@ export default function Itinerary() {
 
           {!generating && items.length > 0 && !showForm && (
             <div className="flex flex-wrap items-center gap-4">
+              <Link
+                to="/itinerary/print"
+                className="inline-flex items-center gap-2 text-sm font-semibold text-ink-500 hover:text-teal-dark"
+              >
+                <Printer className="w-4 h-4" /> Print / save as PDF
+              </Link>
               {canEditTrip && (
                 <RainyDayPlan
                   tripId={currentTripId}
@@ -1020,10 +1176,68 @@ export default function Itinerary() {
             )}
           </div>
 
+          {/* FR-03 — the one action that leaves the traveller holding a copy
+              of the plan outside the app. Owner-only, matching the API. */}
+          {isTripOwner && (
+          <div className="card p-6">
+            <p className="text-xs font-semibold tracking-wide uppercase text-teal mb-3 flex items-center gap-1.5">
+              <MailCheck className="w-3.5 h-3.5" /> Confirmation
+            </p>
+            {trip?.confirmed_at ? (
+              <>
+                <p className="text-sm text-ink-900">
+                  Confirmed on {new Date(trip.confirmed_at).toLocaleDateString("en-GB", CONFIRMED_DATE)}.
+                </p>
+                <p className="text-sm text-ink-500 mt-1">
+                  {trip.confirmation_email_sent_at
+                    ? "The full plan was emailed to you as a PDF."
+                    : "The confirmation email didn't go out. Try again to have it resent."}
+                </p>
+                {!trip.confirmation_email_sent_at && (
+                  <Button
+                    onClick={handleConfirmTrip}
+                    loading={confirming}
+                    variant="secondary"
+                    fullWidth
+                    className="mt-3"
+                  >
+                    Email me the plan
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-ink-500 mb-3">
+                  Lock the plan in and have the day-by-day itinerary, reservations and budget emailed to you as
+                  a PDF.
+                </p>
+                <Button
+                  onClick={handleConfirmTrip}
+                  loading={confirming}
+                  disabled={items.length === 0}
+                  variant="teal"
+                  fullWidth
+                >
+                  Confirm trip &amp; email the plan
+                </Button>
+                {items.length === 0 && (
+                  <p className="text-xs text-ink-500 mt-2">
+                    Generate the itinerary first — the email carries the day-by-day plan.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+          )}
+
           <Button as={Link} to="/attractions" variant="secondary" icon={Landmark} fullWidth className="py-3">
             {trip?.must_visit_attraction_ids?.length > 0
               ? `${trip.must_visit_attraction_ids.length} Must-See${trip.must_visit_attraction_ids.length !== 1 ? "s" : ""} Picked`
               : "Pick Must-See Attractions"}
+          </Button>
+
+          <Button as={Link} to="/hotels" variant="secondary" icon={Building2} fullWidth className="py-3">
+            Browse Hotels
           </Button>
 
           <Button as={Link} to="/chat" icon={MessageCircleMore} fullWidth className="py-3">

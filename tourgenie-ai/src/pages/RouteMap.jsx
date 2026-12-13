@@ -3,16 +3,21 @@ import { Link } from "react-router-dom";
 import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { Route as RouteIcon, Clock, Wallet, Leaf, Navigation, Plane, Train, Ship, Bus, Car, TriangleAlert, ArrowRight } from "lucide-react";
+import {
+  Route as RouteIcon, Clock, Wallet, Leaf, Navigation, MapPin, Plane, Train, Ship, Bus, Car,
+  Utensils, Cross, Banknote, Fuel, ShoppingBag, Bath, Loader2, TriangleAlert, ArrowRight,
+} from "lucide-react";
 import AppShell from "../components/AppShell";
 import { PanelSkeleton } from "../components/Skeleton";
-import { routeApi, tripsApi } from "../lib/api";
+import { routeApi, nearbyApi, tripsApi } from "../lib/api";
 import { useCurrentTrip } from "../context/TripContext";
+import { useLanguage } from "../context/LanguageContext";
 
 // FR-06 — Route & Map (wireframe §3.7).
 //
 // The map is the page; the panel beside it offers the real choice between
-// seeded route variants and the turn-by-turn legs of whichever is selected.
+// seeded route variants, the turn-by-turn legs of whichever is selected,
+// and the nearby-service toggles from FR-13 centred on where that leg ends.
 
 // Leaflet's bundled marker images don't resolve under Vite — inline SVG in a
 // divIcon sidesteps that and lets the pins match the palette.
@@ -26,6 +31,7 @@ function dot(color, size = 16) {
 }
 const START_ICON = dot("#1C8C82", 18);
 const END_ICON = dot("#EF8354", 18);
+const SERVICE_ICON = dot("#D9A441", 11);
 
 const MODE_ICON = { flight: Plane, train: Train, launch: Ship, bus: Bus, driving: Car, walking: Navigation, cycling: Navigation };
 
@@ -35,6 +41,16 @@ const VARIANT_LABEL = {
   scenic: { key: "route.scenic", fallback: "Scenic" },
   cheapest: { key: "route.cheapest", fallback: "Cheapest" },
 };
+
+// The six categories the wireframe names, in its order.
+const SERVICE_TOGGLES = [
+  { category: "restaurant", label: "Restaurants", icon: Utensils },
+  { category: "hospital", label: "Hospitals", icon: Cross },
+  { category: "atm", label: "ATMs", icon: Banknote },
+  { category: "fuel", label: "Fuel", icon: Fuel },
+  { category: "shopping", label: "Shopping", icon: ShoppingBag },
+  { category: "toilet", label: "Toilets", icon: Bath },
+];
 
 const CARBON_TONE = {
   low: "text-teal-dark bg-teal-light",
@@ -63,9 +79,7 @@ function FitBounds({ positions }) {
 
 export default function RouteMap() {
   const { currentTripId } = useCurrentTrip();
-  // Labels go through t() so they can be translated once languages arrive;
-  // until then each one shows its English fallback.
-  const t = (_key, fallback) => fallback;
+  const { t } = useLanguage();
 
   const [trip, setTrip] = useState(null);
   const [journey, setJourney] = useState(null);
@@ -73,6 +87,10 @@ export default function RouteMap() {
   const [variantIndex, setVariantIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const [activeCategory, setActiveCategory] = useState(null);
+  const [services, setServices] = useState([]);
+  const [servicesLoading, setServicesLoading] = useState(false);
 
   useEffect(() => {
     if (!currentTripId) {
@@ -111,7 +129,34 @@ export default function RouteMap() {
     const next = journey.legs[index];
     const defaultIdx = next?.variants?.findIndex((v) => v.is_default) ?? -1;
     setVariantIndex(defaultIdx >= 0 ? defaultIdx : 0);
+    setActiveCategory(null);
+    setServices([]);
   }
+
+  // Nearby services are looked up around where the leg ends — that is where
+  // the traveller will actually be needing a pharmacy or an ATM.
+  useEffect(() => {
+    if (!activeCategory || !leg?.to?.lat_lng) {
+      setServices([]);
+      return;
+    }
+    let cancelled = false;
+    setServicesLoading(true);
+    nearbyApi
+      .list({
+        lat: leg.to.lat_lng.lat,
+        lng: leg.to.lat_lng.lng,
+        category: activeCategory,
+        radius_km: 15,
+        limit: 20,
+      })
+      .then((res) => !cancelled && setServices(res.services || []))
+      .catch(() => !cancelled && setServices([]))
+      .finally(() => !cancelled && setServicesLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategory, leg]);
 
   // Route line: the seeded corridor where one exists, otherwise a straight
   // line between the endpoints — which for a flight is the honest shape.
@@ -126,7 +171,10 @@ export default function RouteMap() {
     return { linePositions: endpoints.length === 2 ? endpoints : [], isStraightLine: true, markerPositions: endpoints };
   }, [leg, variant]);
 
-  const boundsPositions = linePositions;
+  const servicePositions = services
+    .filter((s) => s.lat_lng?.lat != null)
+    .map((s) => [s.lat_lng.lat, s.lat_lng.lng]);
+  const boundsPositions = [...linePositions, ...servicePositions];
 
   if (!currentTripId) {
     return (
@@ -190,6 +238,20 @@ export default function RouteMap() {
                   </Marker>
                 )}
 
+                {services
+                  .filter((s) => s.lat_lng?.lat != null)
+                  .map((s) => (
+                    <Marker key={s._id} position={[s.lat_lng.lat, s.lat_lng.lng]} icon={SERVICE_ICON}>
+                      <Popup>
+                        <span className="font-semibold">{s.name}</span>
+                        <div className="text-2xs opacity-70 mt-0.5">
+                          {s.subcategory || s.category}
+                          {s.distance_m != null && ` · ${(s.distance_m / 1000).toFixed(1)} km`}
+                        </div>
+                        {s.opening_hours && <div className="text-2xs opacity-60">{s.opening_hours}</div>}
+                      </Popup>
+                    </Marker>
+                  ))}
               </MapContainer>
             ) : (
               <div className="w-full h-full flex items-center justify-center text-sm text-ink-500 px-6 text-center">
@@ -331,6 +393,67 @@ export default function RouteMap() {
               </p>
             )}
 
+            {/* Nearby services (FR-13) */}
+            <section>
+              <h2 className="font-display text-base text-ink-900 mb-1">
+                {t("route.nearby_services", "Nearby services")}
+              </h2>
+              <p className="text-2xs text-ink-500 mb-2">
+                Around {leg?.to?.name || "your destination"}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {SERVICE_TOGGLES.map(({ category, label, icon: Icon }) => {
+                  const on = activeCategory === category;
+                  return (
+                    <button
+                      key={category}
+                      onClick={() => setActiveCategory(on ? null : category)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                        on
+                          ? "bg-gold/20 border-gold/50 text-ink-900"
+                          : "bg-surface border-sand text-ink-600 hover:border-gold/40"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {servicesLoading && (
+                <p className="flex items-center gap-2 mt-3 text-sm text-ink-500">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Searching…
+                </p>
+              )}
+
+              {!servicesLoading && activeCategory && services.length === 0 && (
+                <p className="mt-3 text-sm text-ink-500">
+                  Nothing recorded in this category within 15 km.
+                </p>
+              )}
+
+              {services.length > 0 && (
+                <ul className="mt-3 space-y-1.5">
+                  {services.map((s) => (
+                    <li key={s._id} className="flex items-start gap-2 p-2.5 bg-surface border border-sand rounded-lg">
+                      <MapPin className="w-3.5 h-3.5 text-gold shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-ink-900 truncate">{s.name}</p>
+                        <p className="text-2xs text-ink-500">
+                          {s.is_24h ? "Open 24 hours" : s.opening_hours || s.subcategory || s.category}
+                        </p>
+                      </div>
+                      {s.distance_m != null && (
+                        <span className="text-2xs font-mono text-ink-500 shrink-0">
+                          {(s.distance_m / 1000).toFixed(1)} km
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           </div>
         </div>
       )}

@@ -15,6 +15,9 @@ import Weather from "./pages/Weather";
 import Hotels from "./pages/Hotels";
 import Community from "./pages/Community";
 import Documents from "./pages/Documents";
+import Booking from "./pages/Booking";
+import Settings from "./pages/Settings";
+import TripPrint from "./pages/TripPrint";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 export default function App() {
@@ -62,6 +65,9 @@ export default function App() {
         <Route path="/map" element={<ProtectedRoute><RouteMap /></ProtectedRoute>} />
         <Route path="/hotels" element={<ProtectedRoute><Hotels /></ProtectedRoute>} />
         <Route path="/documents" element={<ProtectedRoute><Documents /></ProtectedRoute>} />
+        <Route path="/booking" element={<ProtectedRoute><Booking /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
+        <Route path="/itinerary/print" element={<ProtectedRoute><TripPrint /></ProtectedRoute>} />
         {/* Readable signed out, like the destination catalogue. */}
         <Route path="/community" element={<Community />} />
         <Route

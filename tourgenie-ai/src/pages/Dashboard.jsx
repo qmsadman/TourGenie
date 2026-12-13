@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Waves, Mountain, Trees, Clock, Users2, X, MapPinned, Users } from "lucide-react";
 import AppShell from "../components/AppShell";
 import Skeleton, { CardSkeleton } from "../components/Skeleton";
@@ -8,6 +8,7 @@ import EmptyState from "../components/ui/States";
 import Button from "../components/ui/Button";
 import { tripsApi } from "../lib/api";
 import { useCurrentTrip } from "../context/TripContext";
+import { useLanguage } from "../context/LanguageContext";
 import SectionHeader from "../components/ui/SectionHeader";
 import PageHeroPanel from "../components/ui/PageHeroPanel";
 
@@ -24,12 +25,17 @@ function daysUntil(date) {
 }
 
 export default function Dashboard() {
+  const { t } = useLanguage();
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [confirmId, setConfirmId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const { setCurrentTripId } = useCurrentTrip();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const invite = params.get("invite");
+  const [inviteNotice, setInviteNotice] = useState("");
 
   useEffect(() => {
     tripsApi
@@ -39,12 +45,35 @@ export default function Dashboard() {
       .finally(() => setLoading(false));
   }, []);
 
-  const navigate = useNavigate();
+  // Arriving from an invitation email. Accepting is idempotent, so a link
+  // opened twice — or by someone the share was already attached to at
+  // registration — is fine; only a link meant for a different account fails.
+  useEffect(() => {
+    if (!invite) return;
+    let cancelled = false;
+    tripsApi.shares
+      .accept(invite)
+      .then(({ trip }) => {
+        if (cancelled) return;
+        setInviteNotice(`${trip?.title || trip?.destination || "The trip"} is now in your trips.`);
+        return tripsApi.list().then(({ trips: list }) => setTrips(list));
+      })
+      .catch((err) => !cancelled && setError(err.message || "That invitation couldn't be opened"))
+      .finally(() => {
+        // The token has done its job; leaving it in the address bar would
+        // re-run this on every visit to a bookmarked dashboard.
+        if (!cancelled) setParams({}, { replace: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [invite, setParams]);
 
   function openTrip(id) {
     setCurrentTripId(id);
-    // Programmatic navigation has to opt into the view transition itself, or
-    // the trip title has nothing to morph into.
+    // The sidebar's NavLinks already pass viewTransition; this navigation is
+    // programmatic, so it has to opt in itself or the trip title has nothing
+    // to morph into.
     navigate("/itinerary", { viewTransition: true });
   }
 
@@ -65,7 +94,7 @@ export default function Dashboard() {
 
   if (loading) {
     return (
-      <AppShell title={"Dashboard"} subtitle="Everything about your trips, in one place.">
+      <AppShell title={t("nav.dashboard", "Dashboard")} subtitle="Everything about your trips, in one place.">
         <div className="card rounded-3xl p-8 mb-10 flex items-start justify-between gap-6" aria-hidden>
           <div className="w-full max-w-md space-y-3">
             <Skeleton className="h-3 w-28" />
@@ -92,10 +121,16 @@ export default function Dashboard() {
   }
 
   return (
-    <AppShell title={"Dashboard"} subtitle="Everything about your trips, in one place.">
+    <AppShell title={t("nav.dashboard", "Dashboard")} subtitle="Everything about your trips, in one place.">
       {error && (
         <div className="bg-sunset/10 border border-sunset/30 text-sunset-dark text-sm rounded-lg px-4 py-3 mb-6">
           Couldn't load trips: {error}
+        </div>
+      )}
+
+      {inviteNotice && !error && (
+        <div className="flex items-center gap-2 bg-teal/10 border border-teal/30 text-teal-dark text-sm rounded-lg px-4 py-3 mb-6">
+          <Users className="w-4 h-4 shrink-0" /> {inviteNotice}
         </div>
       )}
 

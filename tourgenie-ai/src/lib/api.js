@@ -15,6 +15,13 @@ export function getToken() {
   return localStorage.getItem("tourgenie_token");
 }
 
+// Changing a password retires every token signed before it, including the
+// one this tab holds. The server answers with a replacement; storing it here
+// stops the next request signing the user out of the page they just used.
+export function setToken(token) {
+  if (token) localStorage.setItem("tourgenie_token", token);
+}
+
 // A login lasts a week, and changing the password ends it early. Either way
 // every request starts coming back 401; the first such answer ends the
 // session cleanly and sends the traveller to the login screen with a note
@@ -91,6 +98,8 @@ export const authApi = {
   register: (payload) => request("/auth/register", { method: "POST", body: payload, auth: false }),
   login: (payload) => request("/auth/login", { method: "POST", body: payload, auth: false }),
   me: () => request("/auth/me"),
+  // Account settings — send only the keys being changed.
+  updateMe: (payload) => request("/auth/me", { method: "PATCH", body: payload }),
   changePassword: (current_password, new_password) =>
     request("/auth/change-password", { method: "POST", body: { current_password, new_password } }),
   // Password recovery. forgotPassword is also the resend — the server applies
@@ -110,8 +119,22 @@ export const tripsApi = {
   get: (id) => request(`/trips/${id}`),
   update: (id, payload) => request(`/trips/${id}`, { method: "PATCH", body: payload }),
   remove: (id) => request(`/trips/${id}`, { method: "DELETE" }),
+  // FR-03 — confirms the trip and emails the plan as a PDF. Returns as soon
+  // as the trip is confirmed; `email.queued` says whether a send was started.
+  confirm: (id) => request(`/trips/${id}/confirm`, { method: "POST" }),
   // The cities this trip covers — the traveller's picks where they made any.
   cities: (id) => request(`/trips/${id}/cities`),
+
+  // Sharing. Everything but `accept` is the owner's; the API enforces that.
+  shares: {
+    list: (id) => request(`/trips/${id}/shares`),
+    invite: (id, { email, role }) => request(`/trips/${id}/shares`, { method: "POST", body: { email, role } }),
+    setRole: (id, shareId, role) =>
+      request(`/trips/${id}/shares/${shareId}`, { method: "PATCH", body: { role } }),
+    revoke: (id, shareId) => request(`/trips/${id}/shares/${shareId}`, { method: "DELETE" }),
+    // Claims an invite from the link in its email.
+    accept: (token) => request(`/trips/shares/accept/${token}`, { method: "POST" }),
+  },
 };
 
 export const itineraryApi = {
@@ -210,6 +233,9 @@ export const referenceApi = {
   currencies: () => request("/reference/currencies", { auth: false }),
   interestTags: () => request("/reference/interest-tags", { auth: false }),
   expenseCategories: () => request("/reference/expense-categories", { auth: false }),
+  // FR-17 — languages for the switcher, and one language's string table.
+  languages: () => request("/reference/languages", { auth: false }),
+  translation: (lang) => request(`/reference/translations/${lang}`, { auth: false }),
 };
 
 // FR-09 / FR-10 — a trip's budget and the expenses logged against it.
@@ -239,4 +265,60 @@ export const chatApi = {
       method: "POST",
       body: { message, trip_id: tripId || undefined, session_id: sessionId || undefined },
     }),
+};
+
+export const transportApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/transport${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+};
+
+export const bookingApi = {
+  create: (payload) => request("/bookings", { method: "POST", body: payload }),
+  forTrip: (tripId) => request(`/bookings/trips/${tripId}`),
+  cancel: (tripId, bookingId) =>
+    request(`/bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
+  // Which seats are already sold on a given departure.
+  availability: (transportId, date) =>
+    request(`/transport/${transportId}/availability${date ? `?date=${date}` : ""}`, { auth: false }),
+};
+
+export const hotelBookingApi = {
+  availability: (hotelId, checkIn, checkOut) => {
+    const qs = new URLSearchParams({ ...(checkIn && { check_in: checkIn }), ...(checkOut && { check_out: checkOut }) }).toString();
+    return request(`/hotels/${hotelId}/availability${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+  create: (payload) => request("/hotel-bookings", { method: "POST", body: payload }),
+  forTrip: (tripId) => request(`/hotel-bookings/trips/${tripId}`),
+  cancel: (tripId, bookingId) =>
+    request(`/hotel-bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
+};
+
+export const paymentApi = {
+  init: (bookingKind, bookingRef) =>
+    request("/payments/init", { method: "POST", body: { booking_kind: bookingKind, booking_ref: bookingRef } }),
+  list: () => request("/payments"),
+  get: (tranId) => request(`/payments/${tranId}`),
+  refund: (tranId) => request(`/payments/${tranId}/refund`, { method: "POST" }),
+};
+
+export const notificationApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/notifications${qs ? `?${qs}` : ""}`);
+  },
+  unreadCount: () => request("/notifications/unread-count"),
+  refresh: () => request("/notifications/refresh", { method: "POST" }),
+  markRead: (id) => request(`/notifications/${id}/read`, { method: "PATCH" }),
+  markAllRead: () => request("/notifications/read-all", { method: "PATCH" }),
+  remove: (id) => request(`/notifications/${id}`, { method: "DELETE" }),
+  // Drops everything already read. The sweep regenerates anything whose
+  // trigger still holds, so clearing is tidying, not suppression.
+  clearRead: () => request("/notifications/read", { method: "DELETE" }),
+};
+
+// FR-13 — nearby services around a point or in a city.
+export const nearbyApi = {
+  list: (params) => request(`/nearby${toQuery(params)}`, { auth: false }),
 };
