@@ -7,6 +7,7 @@ import {
   verifyOtp,
   resetPassword,
   changePassword,
+  updateMe,
 } from "../controllers/authController.js";
 import { protect } from "../middleware/auth.js";
 import { loginFailureLimiter, authWriteLimiter } from "../middleware/rateLimit.js";
@@ -18,6 +19,8 @@ router.post("/register", authWriteLimiter, register);
 // password, so signing in correctly is never rationed.
 router.post("/login", loginFailureLimiter.guard, login);
 router.get("/me", protect, getMe);
+// Account settings — profile, preferences and language.
+router.patch("/me", protect, updateMe);
 
 // Changing a known password. Ends every other session on the account.
 router.post("/change-password", protect, changePassword);

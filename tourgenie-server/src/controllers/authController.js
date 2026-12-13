@@ -3,6 +3,9 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import Country from "../models/Country.js";
+import TripShare from "../models/TripShare.js";
+import Translation from "../models/Translation.js";
+import { loadRates, normalizeCode } from "../utils/currency.js";
 import PasswordReset, {
   OTP_TTL_SECONDS,
   RESEND_COOLDOWN_SECONDS,
@@ -25,6 +28,13 @@ function publicUser(user) {
     language: user.language,
     country: user.country,
     country_code: user.country_code,
+    phone: user.phone,
+    city: user.city,
+    avatar_url: user.avatar_url,
+    date_of_birth: user.date_of_birth,
+    preferences: user.preferences,
+    // Kept alongside preferences.currency for callers that read it directly.
+    currency: user.preferences?.currency,
     email_verified: user.email_verified,
     created_at: user.created_at,
     last_login_at: user.last_login_at,
@@ -75,8 +85,23 @@ export const register = asyncHandler(async (req, res) => {
     name,
     email,
     password_hash: await bcrypt.hash(password, 10),
-    ...(country ? { country: country.name, country_code: country.code } : {}),
+    ...(country
+      ? {
+          country: country.name,
+          country_code: country.code,
+          preferences: { currency: country.pricing_currency || "BDT" },
+        }
+      : {}),
   });
+
+  // An invite sent before this address had an account has been waiting for
+  // exactly this moment — attach it now rather than leaving the sender
+  // wondering why nothing happened.
+  await TripShare.updateMany(
+    { invited_email: user.email, status: "pending" },
+    { $set: { shared_with_user_id: user._id, status: "accepted", accepted_at: new Date() } }
+  );
+
   res.status(201).json({ token: generateToken(user), user: publicUser(user) });
 });
 
@@ -330,4 +355,116 @@ export const changePassword = asyncHandler(async (req, res) => {
   // rather than being thrown back to the login screen for using the form
   // correctly.
   res.json({ message: "Password changed.", token: generateToken(user) });
+});
+
+// ── Account settings ─────────────────────────────────────────────────
+//
+// The profile and preference fields have been on the User model since the
+// start, and until now nothing could edit them: a traveller's currency,
+// travel style and saved interests could only be changed with a database
+// write, even though the Plan Trip form reads all three to pre-fill itself.
+
+const BUDGET_TIERS = ["budget", "mid", "luxury"];
+const THEMES = ["light", "dark", "system"];
+const MAX_INTERESTS = 20;
+
+function trimmed(value, max) {
+  return String(value ?? "").trim().slice(0, max);
+}
+
+/**
+ * Only the fields the client sent are touched. A missing key means "leave
+ * it alone", which is what lets the page save one section at a time without
+ * blanking the others.
+ */
+function has(body, key) {
+  return Object.prototype.hasOwnProperty.call(body, key);
+}
+
+export const updateMe = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user._id);
+  if (!user) return res.status(404).json({ message: "Account not found" });
+
+  const body = req.body || {};
+
+  if (has(body, "name")) {
+    const name = trimmed(body.name, 80);
+    if (!name) return res.status(400).json({ message: "Name can't be empty" });
+    user.name = name;
+  }
+  if (has(body, "phone")) user.phone = trimmed(body.phone, 32);
+  if (has(body, "city")) user.city = trimmed(body.city, 80);
+  if (has(body, "avatar_url")) user.avatar_url = trimmed(body.avatar_url, 500) || null;
+
+  if (has(body, "date_of_birth")) {
+    if (!body.date_of_birth) {
+      user.date_of_birth = null;
+    } else {
+      const dob = new Date(body.date_of_birth);
+      if (Number.isNaN(dob.getTime())) {
+        return res.status(400).json({ message: "That date of birth isn't a valid date" });
+      }
+      if (dob.getTime() > Date.now()) {
+        return res.status(400).json({ message: "Date of birth can't be in the future" });
+      }
+      user.date_of_birth = dob;
+    }
+  }
+
+  if (has(body, "language")) {
+    const lang = trimmed(body.language, 8).toLowerCase();
+    const known = await Translation.exists({ lang, is_active: true });
+    if (!known) return res.status(400).json({ message: `Unsupported language: ${lang}` });
+    user.language = lang;
+  }
+
+  if (has(body, "country_code")) {
+    const code = trimmed(body.country_code, 2).toUpperCase();
+    const country = await Country.findOne({ code, is_core: true, is_active: true });
+    if (!country) return res.status(400).json({ message: "Please choose a supported country" });
+    user.country = country.name;
+    user.country_code = country.code;
+  }
+
+  const prefs = body.preferences;
+  if (prefs && typeof prefs === "object") {
+    if (has(prefs, "currency")) {
+      const code = normalizeCode(prefs.currency);
+      const rates = await loadRates();
+      if (!rates[code]) return res.status(400).json({ message: `Unsupported currency: ${code}` });
+      user.preferences.currency = code;
+    }
+    if (has(prefs, "default_budget_tier")) {
+      const tier = trimmed(prefs.default_budget_tier, 10).toLowerCase();
+      if (!BUDGET_TIERS.includes(tier)) {
+        return res.status(400).json({ message: `Travel style must be one of: ${BUDGET_TIERS.join(", ")}` });
+      }
+      user.preferences.default_budget_tier = tier;
+    }
+    if (has(prefs, "interests")) {
+      if (!Array.isArray(prefs.interests)) {
+        return res.status(400).json({ message: "Interests must be a list" });
+      }
+      // Deduplicated and capped — this list is pasted into the AI planner's
+      // prompt, so it can't be an unbounded free-text field.
+      const cleaned = [...new Set(prefs.interests.map((i) => trimmed(i, 40)).filter(Boolean))];
+      if (cleaned.length > MAX_INTERESTS) {
+        return res.status(400).json({ message: `Pick at most ${MAX_INTERESTS} interests` });
+      }
+      user.preferences.interests = cleaned;
+    }
+    for (const key of ["notify_departure", "notify_weather", "notify_budget"]) {
+      if (has(prefs, key)) user.preferences[key] = Boolean(prefs[key]);
+    }
+    if (has(prefs, "theme")) {
+      const theme = trimmed(prefs.theme, 10).toLowerCase();
+      if (!THEMES.includes(theme)) {
+        return res.status(400).json({ message: `Theme must be one of: ${THEMES.join(", ")}` });
+      }
+      user.preferences.theme = theme;
+    }
+  }
+
+  await user.save();
+  res.json({ message: "Settings saved", user: publicUser(user) });
 });

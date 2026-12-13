@@ -14,6 +14,22 @@ const userSchema = new mongoose.Schema(
     country: { type: String, default: "Bangladesh" },
     country_code: { type: String, default: "BD", uppercase: true, minlength: 2, maxlength: 2 },
 
+    // Profile and preferences the Settings page edits. The Plan Trip form
+    // reads currency, travel style and interests to pre-fill itself.
+    phone: { type: String, default: "" },
+    avatar_url: { type: String, default: null },
+    city: { type: String, default: "" },
+    date_of_birth: { type: Date, default: null },
+    preferences: {
+      currency: { type: String, default: "BDT" },
+      default_budget_tier: { type: String, enum: ["budget", "mid", "luxury"], default: "mid" },
+      interests: { type: [String], default: [] },
+      notify_departure: { type: Boolean, default: true },
+      notify_weather: { type: Boolean, default: true },
+      notify_budget: { type: Boolean, default: true },
+      theme: { type: String, enum: ["light", "dark", "system"], default: "system" },
+    },
+
     // Bumped whenever the password changes. Every issued JWT carries the
     // version it was signed under, so changing a password — the one action a
     // person takes precisely because someone else may be holding their
