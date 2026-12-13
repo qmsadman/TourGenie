@@ -141,11 +141,12 @@ test("turning on moderation for everyone holds the next post", async () => {
   assert.equal((await call("PATCH", "/admin/settings/community.require_moderation", { value: false }, traveller.token)).status, 403);
 });
 
-test("features from later weeks read as empty and refuse writes", async () => {
+test("bookings start empty, and an incomplete transport entry is refused", async () => {
   const bookings = await call("GET", "/admin/bookings", null, owner.token);
   assert.equal(bookings.status, 200);
   assert.equal(bookings.body.total, 0);
 
-  assert.equal((await call("POST", "/admin/catalogue/transport", { operator: "Test" }, owner.token)).status, 404);
-  assert.equal((await call("POST", "/admin/notification-templates", { code: "x" }, owner.token)).status, 404);
+  // The transport catalogue exists now, so a row missing its route, times
+  // and fare is a validation error rather than an unknown collection.
+  assert.equal((await call("POST", "/admin/catalogue/transport", { operator: "Test" }, owner.token)).status, 400);
 });

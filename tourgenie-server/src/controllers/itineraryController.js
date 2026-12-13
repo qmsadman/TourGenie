@@ -3,6 +3,7 @@ import ItineraryItem from "../models/ItineraryItem.js";
 import Attraction from "../models/Attraction.js";
 import Hotel from "../models/Hotel.js";
 import Destination from "../models/Destination.js";
+import TransportOption from "../models/TransportOption.js";
 import { generateItineraryWithAI } from "../services/aiPlanner.js";
 import { searchFlights as searchTravelpayouts } from "../services/travelpayoutsFlights.js";
 import { benchmarkFor, roomsFor } from "../services/budgetEstimator.js";
@@ -84,8 +85,7 @@ export async function loadAttractionContext(trip) {
 //
 // Flight options come from the Travelpayouts API (real fares for that leg's
 // actual calendar date) — the seeded FlightOption collection is deliberately
-// ignored. Ground options (bus/train/launch) join here once the transport
-// catalogue is in.
+// ignored. Ground options (bus/train/launch) still come from the catalogue.
 // Every estimated_cost covers the WHOLE party, matching est_cost semantics,
 // so selecting an option moves the budget by the amount the party pays.
 export async function augmentTravelItems(items, trip) {
@@ -165,6 +165,15 @@ export async function augmentTravelItems(items, trip) {
         console.warn(`Live flight options failed for ${fromCity} → ${toCity}:`, error.message);
       }
     }
+
+    const transports = await TransportOption.find({
+      from_city: new RegExp(`^${escapeRegex(fromCity)}$`, "i"),
+      to_city: new RegExp(`^${escapeRegex(toCity)}$`, "i"),
+      is_active: true,
+    }).lean();
+    options.push(
+      ...transports.map((t) => ({ ...t, option_type: "transport", estimated_cost: (t.fare || 0) * travelers }))
+    );
 
     item.available_transport_options = options;
   }

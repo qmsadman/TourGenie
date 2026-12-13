@@ -21,6 +21,11 @@ import nearbyRoutes from "./routes/nearbyRoutes.js";
 import packingRoutes from "./routes/packingRoutes.js";
 import reportRoutes from "./routes/reportRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import bookingRoutes from "./routes/bookingRoutes.js";
+import hotelBookingRoutes from "./routes/hotelBookingRoutes.js";
+import transportRoutes from "./routes/transportRoutes.js";
+import paymentRoutes from "./routes/paymentRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -84,6 +89,11 @@ app.use("/api/documents", documentRoutes);
 app.use("/api/nearby", nearbyRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/bookings", bookingRoutes);
+app.use("/api/hotel-bookings", hotelBookingRoutes); // FR-08 for accommodation
+app.use("/api/transport", transportRoutes);
+app.use("/api/payments", paymentRoutes); // FR-08 — SSLCommerz card/wallet payments
+app.use("/api/notifications", notificationRoutes);
 // These two declare their own /trips/:tripId/... paths and protect each route
 // themselves, so they sit at the bare /api prefix.
 app.use("/api", itineraryRoutes); // /api/trips/:tripId/itinerary

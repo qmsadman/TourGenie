@@ -47,7 +47,12 @@ import {
 import { chatIntents } from "./data/chatIntents.js";
 import { buildClimateNormals, buildDailyForecasts } from "./generators/weather.js";
 import { countries } from "./data/countries.js";
-import { destinations, attractions, airports, flightOptions, routes, hotels } from "./data/catalog.js";
+import { destinations, attractions, airports, flightOptions, routes, hotels, transportOptions } from "./data/catalog.js";
+import TransportOption from "../models/TransportOption.js";
+import NotificationTemplate from "../models/NotificationTemplate.js";
+import Translation from "../models/Translation.js";
+import { notificationTemplates } from "./data/notificationTemplates.js";
+import { translations } from "./data/translations.js";
 import { destinationImages, attractionImages, hotelImages } from "./data/placeImages.js";
 import {
   buildCostBenchmarks,
@@ -162,7 +167,30 @@ async function seedCatalog() {
   console.log(`Chat intents:   ${chatIntents.length} (${intentCount} written)`);
 
   await seedTravelCatalog();
+  await seedTransportAndMessages();
   await seedWeather();
+}
+
+// FR-08 / FR-22 — intercity buses, trains and launches; FR-18 — the
+// notification templates; FR-17 — the interface string tables. Transport is
+// upserted by its service code, because bookings point at it by id.
+async function seedTransportAndMessages() {
+  const destByName = new Map(
+    (await Destination.find({}, "name").lean()).map((d) => [d.name.toLowerCase(), d._id]),
+  );
+  const transportRows = transportOptions.map((t) => ({
+    ...t,
+    currency: t.currency || "BDT",
+    from_destination_id: destByName.get(t.from_city.toLowerCase()) || null,
+    to_destination_id: destByName.get(t.to_city.toLowerCase()) || null,
+  }));
+  const transportCount = await upsertAll(TransportOption, transportRows, "code");
+  const templateCount = await upsertAll(NotificationTemplate, notificationTemplates, "code");
+  const languageCount = await upsertAll(Translation, translations, "lang");
+
+  console.log(`Transport:      ${transportOptions.length} (${transportCount} written)`);
+  console.log(`Notification templates: ${notificationTemplates.length} (${templateCount} written)`);
+  console.log(`Languages:      ${translations.length} (${languageCount} written)`);
 }
 
 // FR-04 / FR-05 / FR-06 — what the itinerary planner, flight search and route
