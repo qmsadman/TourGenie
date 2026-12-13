@@ -5,6 +5,9 @@ import AuthLayout from "../components/AuthLayout";
 import { useAuth } from "../context/AuthContext";
 import { consumeSessionExpiredNotice } from "../lib/api";
 
+// Staff land on the console; everyone else on their trips.
+const STAFF_ROLES = ["moderator", "admin", "owner"];
+
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -22,8 +25,9 @@ export default function Login() {
     setError("");
     setLoading(true);
     try {
-      await login(email, password);
-      navigate(location.state?.from?.pathname || "/dashboard", { replace: true });
+      const user = await login(email, password);
+      const intended = location.state?.from?.pathname;
+      navigate(intended || (STAFF_ROLES.includes(user?.role) ? "/admin" : "/dashboard"), { replace: true });
     } catch (err) {
       setError(err.message || "Login failed");
     } finally {
