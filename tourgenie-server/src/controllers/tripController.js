@@ -2,12 +2,19 @@ import Trip from "../models/Trip.js";
 import Expense from "../models/Expense.js";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
+import TransportOption from "../models/TransportOption.js";
 import FlightOption from "../models/FlightOption.js";
 import ItineraryItem from "../models/ItineraryItem.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
+import TripShare from "../models/TripShare.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { findTripForUser, resolveTrip, EDIT, VIEW, OWN } from "../services/tripAccess.js";
 import { toBdt, normalizeCode } from "../utils/currency.js";
 import { estimateTripBudget, resolveBudgetTier, verdictFor } from "../services/budgetEstimator.js";
+import { buildBudgetSummary } from "./expenseController.js";
+import { buildTripPdf, tripPdfFilename } from "../services/tripPdf.js";
+import { sendMail, tripConfirmationEmail } from "../services/mailer.js";
 
 const DESTINATION_FIELDS = "name country country_code timezone currency pricing_currency nearest_airport type";
 const MAX_TRIP_DAYS = 60;
@@ -39,19 +46,44 @@ async function resolveDestination({ id, name, required = false }) {
 }
 
 // ── getting to the destination ───────────────────────────────────────
-// The trip in and out is priced too, not just what happens at the
-// destination. International trips use the seeded flight schedules; domestic
-// ground fares (bus, train, launch) join once the transport catalogue is in.
-// Where there is no fare the journey is flagged as missing rather than
-// quietly costed at zero, so the form can say which it is.
+// The cost estimate used to price only what happens *at* the destination:
+// beds, food, local transport. The form meanwhile asked whether the budget
+// "covers the flights in and out", so a traveler could tick that box, set
+// their budget to the quoted figure and be over it the moment a real fare
+// appeared on the Budget page. Now the trip in and out is priced too —
+// from the seeded TransportOption fare where one exists, and flagged as
+// missing where it doesn't, so the form can say which it is.
+
+/** Cheapest seeded fare between two cities, per passenger, one way. */
+async function seededFare(origin, destination) {
+  if (!origin || !destination) return null;
+  const byId =
+    origin._id && destination._id
+      ? { from_destination_id: origin._id, to_destination_id: destination._id }
+      : null;
+  const byName = {
+    from_city: new RegExp(`^${escapeRegex(origin.name)}$`, "i"),
+    to_city: new RegExp(`^${escapeRegex(destination.name)}$`, "i"),
+  };
+  const option = await TransportOption.findOne({
+    is_active: true,
+    ...(byId ? { $or: [byId, byName] } : byName),
+  })
+    .sort({ fare: 1 })
+    .lean();
+  return option ? { fare: option.fare, mode: option.mode, operator: option.operator } : null;
+}
 
 /**
  * Cheapest seeded airfare between two cities, per passenger, one way.
  *
  * The estimate cannot ask a live flight provider: it re-runs on every
  * keystroke, and a provider round trip is seconds where this has to be
- * milliseconds. FlightOption is the seeded catalogue the rest of the app
- * already falls back to; the number is indicative and the response says so.
+ * milliseconds. So an international trip used to be priced with no journey in
+ * it at all, and ticking "this budget covers getting there and back" moved
+ * the figure by nothing. FlightOption is the seeded catalogue the rest of the
+ * app already falls back to; the number is indicative and the response says
+ * so, which is the same bargain every other provider here is on.
  *
  * Nobody flies Dhaka to Phuket directly and the catalogue doesn't pretend
  * otherwise: with no direct row the fare is the border hop plus the cheapest
@@ -102,7 +134,11 @@ async function resolveTravelFare({ origin, arrivalCity }) {
     return { fare: 0, mode: "none", needs_airfare: false, known: true };
   }
   const international = (origin.country_code || "") !== (arrivalCity.country_code || "");
-  if (!international) return { fare: null, mode: "", needs_airfare: false, known: false };
+  if (!international) {
+    const ground = await seededFare(origin, arrivalCity);
+    if (ground) return { ...ground, needs_airfare: false, known: true };
+    return { fare: null, mode: "", needs_airfare: false, known: false };
+  }
 
   const air = await seededAirFare(origin, arrivalCity);
   if (air) return { ...air, needs_airfare: false, known: true, is_indicative: true };
@@ -411,18 +447,38 @@ export const createTrip = asyncHandler(async (req, res) => {
   res.status(201).json({ trip, estimate: plan.estimate, verdict: plan.verdict });
 });
 
-// List the logged-in traveler's trips (Dashboard / My Trips). Each carries
-// the role its reader holds, so the dashboard can tell an owned trip from a
-// shared one once sharing exists.
+// List the logged-in traveler's trips (Dashboard / My Trips).
+//
+// Owned and shared-with-me in one list, each carrying the role its reader
+// holds, so the dashboard can badge a shared trip and hide the controls a
+// viewer isn't allowed to press instead of finding out from a 404.
 export const getMyTrips = asyncHandler(async (req, res) => {
-  const trips = await Trip.find({ user_id: req.user._id })
+  const shares = await TripShare.find({ shared_with_user_id: req.user._id, status: "accepted" })
+    .select("trip_id role")
+    .lean();
+  const roleByTrip = new Map(shares.map((s) => [String(s.trip_id), s.role]));
+
+  const trips = await Trip.find({
+    $or: [{ user_id: req.user._id }, { _id: { $in: shares.map((s) => s.trip_id) } }],
+  })
     .populate("origin_destination_id", DESTINATION_FIELDS)
     .populate("destination_id", DESTINATION_FIELDS)
+    .populate("user_id", "name email")
     .sort({ created_at: -1 })
     .lean();
 
   res.json({
-    trips: trips.map((trip) => ({ ...trip, owner: null, shared: false, role: OWN })),
+    trips: trips.map((trip) => {
+      const owned = String(trip.user_id?._id || trip.user_id) === String(req.user._id);
+      return {
+        ...trip,
+        // The owner's name is only worth carrying on a trip that isn't yours.
+        owner: owned ? null : { name: trip.user_id?.name || "", email: trip.user_id?.email || "" },
+        user_id: trip.user_id?._id || trip.user_id,
+        shared: !owned,
+        role: owned ? OWN : roleByTrip.get(String(trip._id)) || VIEW,
+      };
+    }),
   });
 });
 
@@ -430,6 +486,9 @@ export const getTripById = asyncHandler(async (req, res) => {
   const { trip, role } = await resolveTrip(req.params.id, req.user._id, {
     level: VIEW,
     populate: [
+      "hotel_id",
+      "hotel_selections.hotel_id",
+      "must_visit_attraction_ids",
       ["origin_destination_id", DESTINATION_FIELDS],
       ["destination_id", DESTINATION_FIELDS],
     ],
@@ -549,10 +608,13 @@ export const deleteTrip = asyncHandler(async (req, res) => {
   const trip = await findTripForUser(req.params.id, req.user._id, { level: OWN });
   if (!trip) return res.status(404).json({ message: "Trip not found" });
   await Trip.findByIdAndDelete(trip._id);
-  // A trip's expenses mean nothing without it.
-  await Expense.deleteMany({ trip_id: trip._id });
-  // And so does its itinerary.
-  await ItineraryItem.deleteMany({ trip_id: trip._id });
+  // The invitations die with the trip they let people into, and so do its
+  // expenses and itinerary, which mean nothing without it.
+  await Promise.all([
+    TripShare.deleteMany({ trip_id: trip._id }),
+    Expense.deleteMany({ trip_id: trip._id }),
+    ItineraryItem.deleteMany({ trip_id: trip._id }),
+  ]);
   res.json({ message: "Trip deleted" });
 });
 
@@ -610,4 +672,108 @@ export const getTripCities = asyncHandler(async (req, res) => {
   if (routed.length) return answer(routed, "itinerary", routed.length < allCities.length);
 
   return answer(allCities, "country", false);
+});
+
+// ── FR-03 — confirming a trip, and the email that follows ────────────
+//
+// Deliberately its own action rather than a hook on the draft → planned
+// transition `persistItinerary` performs: that transition repeats on every
+// regeneration, and a traveller tweaking their plan four times should not
+// receive four confirmations.
+
+/**
+ * Renders the plan and mails it. Runs after the response has gone out, so a
+ * slow SMTP handshake never shows up as a slow confirm — the trip is
+ * confirmed whether or not the mail lands.
+ *
+ * `confirmation_email_sent_at` is claimed by the caller *before* this runs
+ * and released here if nothing was actually delivered, so the field means
+ * "the traveller has this email", not "we tried once".
+ */
+async function sendConfirmationEmail(trip, user) {
+  const release = () =>
+    Trip.updateOne({ _id: trip._id }, { $set: { confirmation_email_sent_at: null } }).catch(() => {});
+
+  try {
+    const [items, budget, transport, hotels] = await Promise.all([
+      ItineraryItem.find({ trip_id: trip._id }).sort({ day: 1, time: 1 }).lean(),
+      // The same summary the Budget page renders — the confirmation must not
+      // be a fourth place that adds a trip up for itself.
+      buildBudgetSummary(trip),
+      Booking.find({ trip_id: trip._id, status: { $ne: "cancelled" } }).populate("transport_id").lean(),
+      HotelBooking.find({ trip_id: trip._id, status: { $ne: "cancelled" } }).lean(),
+    ]);
+
+    const pdf = await buildTripPdf({ trip, items, budget, transport, hotels });
+    const { subject, text, html } = tripConfirmationEmail({ name: user.name, trip, budget });
+
+    const result = await sendMail({
+      to: user.email,
+      subject,
+      text,
+      html,
+      attachments: [{ filename: tripPdfFilename(trip), content: pdf, contentType: "application/pdf" }],
+    });
+
+    if (!result.delivered) await release();
+    return result;
+  } catch (err) {
+    await release();
+    console.error("[trips] confirmation email failed:", err.message);
+    return { delivered: false, reason: "build_failed", error: err.message };
+  }
+}
+
+// Confirming books the plan in and emails it — the owner's call, not a
+// collaborator's.
+export const confirmTrip = asyncHandler(async (req, res) => {
+  const trip = await findTripForUser(req.params.id, req.user._id, {
+    level: OWN,
+    populate: ["hotel_id", "hotel_selections.hotel_id", ["destination_id", DESTINATION_FIELDS]],
+  });
+  if (!trip) return res.status(404).json({ message: "Trip not found" });
+
+  const itemCount = await ItineraryItem.countDocuments({ trip_id: trip._id });
+  if (itemCount === 0) {
+    throw badRequest(
+      "Generate the itinerary before confirming — the confirmation email carries the day-by-day plan."
+    );
+  }
+
+  const alreadySent = Boolean(trip.confirmation_email_sent_at);
+
+  if (!trip.confirmed_at) {
+    trip.confirmed_at = new Date();
+    if (trip.status === "draft") trip.status = "planned";
+    await trip.save();
+  }
+
+  // Two clicks landing together both read confirmation_email_sent_at as
+  // null, so the claim is the update itself: only the one that still matches
+  // null modifies a document, and only that one sends.
+  let queued = false;
+  if (!alreadySent) {
+    const claimedAt = new Date();
+    const claim = await Trip.updateOne(
+      { _id: trip._id, confirmation_email_sent_at: null },
+      { $set: { confirmation_email_sent_at: claimedAt } }
+    );
+    queued = claim.modifiedCount === 1;
+    if (queued) trip.confirmation_email_sent_at = claimedAt;
+  }
+
+  if (queued) {
+    // Not awaited on purpose — see sendConfirmationEmail. It swallows its own
+    // errors, so there is no unhandled rejection to catch here.
+    sendConfirmationEmail(trip, req.user);
+  }
+
+  res.json({
+    trip,
+    email: {
+      queued,
+      already_sent: alreadySent,
+      to: queued ? req.user.email : null,
+    },
+  });
 });

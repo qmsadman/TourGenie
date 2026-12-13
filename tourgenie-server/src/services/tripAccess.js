@@ -8,11 +8,9 @@
 // The answer to "you may not" is the same `null` an unknown id produces, and
 // every caller turns that into the same 404. A trip a user has no claim on
 // must not be distinguishable from one that doesn't exist.
-//
-// For now only the owner has a role. Shared access (editor and viewer)
-// arrives with trip sharing, which only has to extend roleOnTrip.
 import mongoose from "mongoose";
 import Trip from "../models/Trip.js";
+import TripShare from "../models/TripShare.js";
 
 // What a role is allowed to reach. Owner outranks editor outranks viewer, so
 // one comparison covers "at least this much".
@@ -24,11 +22,24 @@ export const OWN = "owner";
 
 /**
  * This user's role on this trip, or null if they have none.
+ *
+ * Only an *accepted* share counts. A pending invite is not access — the
+ * address hasn't been claimed yet — and a revoked one is access withdrawn,
+ * which takes effect on the next request because nothing is cached.
  */
 export async function roleOnTrip(trip, userId) {
   if (!trip || !userId) return null;
   if (String(trip.user_id?._id || trip.user_id) === String(userId)) return OWN;
-  return null;
+
+  const share = await TripShare.findOne({
+    trip_id: trip._id,
+    shared_with_user_id: userId,
+    status: "accepted",
+  })
+    .select("role")
+    .lean();
+
+  return share ? share.role : null;
 }
 
 /**

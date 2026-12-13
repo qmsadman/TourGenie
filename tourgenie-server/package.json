@@ -17,7 +17,9 @@
     "images:upload": "node src/scripts/uploadPlaceImages.js",
     "make-owner": "node src/scripts/makeOwner.js",
     "set-password": "node src/scripts/setPassword.js",
-    "db:orphans": "node src/scripts/findOrphans.js"
+    "db:orphans": "node src/scripts/findOrphans.js",
+    "demo:gateway": "node src/scripts/demoGateway.js",
+    "dev:demo-pay": "SSLCZ_STORE_ID=demo SSLCZ_STORE_PASSWD=demo SSLCZ_IS_LIVE=false SSLCZ_API_BASE=http://127.0.0.1:9900 PUBLIC_API_URL=http://127.0.0.1:5000/api node --watch src/server.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -27,6 +29,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.9.1",
     "morgan": "^1.11.0",
-    "nodemailer": "^9.1.1"
+    "nodemailer": "^9.1.1",
+    "pdfkit": "^0.20.2"
   }
 }

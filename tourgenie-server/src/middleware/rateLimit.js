@@ -148,3 +148,14 @@ export const reauthLimiter = failureLimit({
   windowMs: 15 * 60 * 1000,
   message: "Too many incorrect password confirmations. Try again in a few minutes.",
 });
+
+// Confirming a trip renders a PDF and sends mail. It is the only endpoint a
+// logged-in traveller can use to make this server send email to themselves,
+// so it gets a ceiling — generous enough that confirming several trips in a
+// sitting never meets it.
+export const tripConfirmLimiter = rateLimit({
+  name: "trip-confirm",
+  max: 10,
+  windowMs: 10 * 60 * 1000,
+  message: "That's ten trip confirmations in ten minutes. Wait a few minutes before confirming another.",
+});
