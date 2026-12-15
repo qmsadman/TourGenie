@@ -49,7 +49,6 @@ import {
   globalSearch,
 } from "../controllers/adminDetailController.js";
 import {
-  requireBuiltResource,
   listResource,
   createResource,
   updateResource,
@@ -60,6 +59,17 @@ import {
   getRateCacheStats,
   clearRateCache,
 } from "../controllers/adminCatalogueController.js";
+import {
+  listVisaGuides,
+  createVisaGuide,
+  updateVisaGuide,
+  publishVisaGuide,
+  unpublishVisaGuide,
+  verifyVisaGuide,
+  deleteVisaGuide,
+  restoreVisaGuide,
+  checkAllVisaLinks,
+} from "../controllers/adminVisaController.js";
 import { protect, requireRole } from "../middleware/auth.js";
 import { adminReadLimiter, adminExportLimiter, reauthLimiter } from "../middleware/rateLimit.js";
 import {
@@ -67,11 +77,6 @@ import {
   requireRecentAuthForPersonalData,
   requireRecentAuthForHardDelete,
 } from "../middleware/reauth.js";
-import { modelAvailable } from "../utils/laterModel.js";
-
-// Notification templates and translations are a later week's feature.
-const requireBuilt = (modelName) => (req, res, next) =>
-  modelAvailable(modelName) ? next() : res.status(404).json({ message: "That feature isn't available yet." });
 
 const router = Router();
 
@@ -159,12 +164,23 @@ router.get("/catalogue/hotel-rates", staffRead, getRateCacheStats);
 router.delete("/catalogue/hotel-rates", adminWrite, clearRateCache);
 
 router.get("/catalogue/:resource", staffRead, listResource);
-router.post("/catalogue/:resource", adminWrite, requireBuiltResource, createResource);
-router.post("/catalogue/:resource/bulk", adminWrite, requireBuiltResource, bulkAction);
+router.post("/catalogue/:resource", adminWrite, createResource);
+router.post("/catalogue/:resource/bulk", adminWrite, bulkAction);
 router.get("/catalogue/:resource/:id/references", staffRead, getReferences);
-router.patch("/catalogue/:resource/:id", adminWrite, requireBuiltResource, updateResource);
-router.delete("/catalogue/:resource/:id", adminWrite, requireBuiltResource, deleteResource);
-router.post("/catalogue/:resource/:id/restore", adminWrite, requireBuiltResource, restoreResource);
+router.patch("/catalogue/:resource/:id", adminWrite, updateResource);
+router.delete("/catalogue/:resource/:id", adminWrite, deleteResource);
+router.post("/catalogue/:resource/:id/restore", adminWrite, restoreResource);
+
+// — FR-25 visa guidance & official link verification —
+router.get("/visa-guides", staffRead, listVisaGuides);
+router.post("/visa-guides/check-links", adminWrite, checkAllVisaLinks);
+router.post("/visa-guides", adminWrite, createVisaGuide);
+router.patch("/visa-guides/:id", adminWrite, updateVisaGuide);
+router.post("/visa-guides/:id/publish", adminWrite, publishVisaGuide);
+router.post("/visa-guides/:id/unpublish", adminWrite, unpublishVisaGuide);
+router.post("/visa-guides/:id/verify", adminWrite, verifyVisaGuide);
+router.delete("/visa-guides/:id", adminWrite, deleteVisaGuide);
+router.post("/visa-guides/:id/restore", adminWrite, restoreVisaGuide);
 
 // — configuration —
 // Three collections that are read at runtime and had no screen: the limits
@@ -177,13 +193,13 @@ router.get("/settings", staffRead, listSettings);
 router.patch("/settings/:key", ownerOnly, updateSetting);
 
 router.get("/notification-templates", staffRead, listNotificationTemplates);
-router.post("/notification-templates", adminWrite, requireBuilt("NotificationTemplate"), createNotificationTemplate);
-router.patch("/notification-templates/:id", adminWrite, requireBuilt("NotificationTemplate"), updateNotificationTemplate);
-router.delete("/notification-templates/:id", ownerOnly, requireBuilt("NotificationTemplate"), deleteNotificationTemplate);
+router.post("/notification-templates", adminWrite, createNotificationTemplate);
+router.patch("/notification-templates/:id", adminWrite, updateNotificationTemplate);
+router.delete("/notification-templates/:id", ownerOnly, deleteNotificationTemplate);
 
 router.get("/translations", staffRead, listTranslations);
 router.get("/translations/:lang", staffRead, getTranslation);
-router.patch("/translations/:lang", adminWrite, requireBuilt("Translation"), updateTranslation);
+router.patch("/translations/:lang", adminWrite, updateTranslation);
 
 // — moderation —
 // The queue is the entry point: content the posting rules held, plus anything

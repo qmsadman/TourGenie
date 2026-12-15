@@ -1,35 +1,25 @@
-// FR-05 — AI Chat Assistant, answered from the database.
+// FR-05 — AI Chat Assistant.
 //
-// Every message is matched against ChatIntent (regex first, then a keyword
-// fallback). Questions are answered from the matched intent's template,
-// filled with the open trip's own figures: its budget and spending, its
-// forecast, and an estimate for any destination the traveller names. No AI
-// provider is needed, so the assistant works with zero keys configured.
-//
-// Two kinds of request change the day-by-day plan:
-//   - "What if it rains?" / "swap the rainy days now" go to the rainy-day
-//     rewriter, which works from the forecast and the attraction catalogue
-//     alone, so it needs no AI key either.
-//   - "Make it cheaper", "add a day", "vegetarian only"… hand the traveller's
-//     own words to the AI planner along with the current itinerary, then save
-//     the result the same way generation does. These need a provider key; if
-//     there isn't one, or the planner fails, the plan is left untouched and
-//     the reply says so.
-import mongoose from "mongoose";
+// Every message is matched against ChatIntent (regex, then keyword fallback).
+// "explain"/"none" intents are answered straight from the matched intent's
+// response_template — no AI call, works with zero provider keys configured.
+// The itinerary-editing intents (reduce_budget, add_day, filter_food…) call
+// the AI planner with the traveler's own words as the instruction and the
+// current itinerary as context, then replace the itinerary with the result —
+// the same persistence path FR-04 generation uses.
 import ChatSession from "../models/ChatSession.js";
 import ChatIntent from "../models/ChatIntent.js";
-import Destination from "../models/Destination.js";
+import Trip from "../models/Trip.js";
 import ItineraryItem from "../models/ItineraryItem.js";
-import { asyncHandler } from "../utils/asyncHandler.js";
-import { resolveTrip, VIEW, EDIT, OWN } from "../services/tripAccess.js";
-import { estimateTripBudget } from "../services/budgetEstimator.js";
-import { resolveTripDays, rainyDays, tripLength } from "../services/tripWeather.js";
-import { planWeatherSwaps } from "../services/weatherRewriter.js";
 import { adjustItineraryWithAI } from "../services/aiPlanner.js";
-import { buildBudgetSummary } from "./expenseController.js";
+import { planWeatherSwaps } from "../services/weatherRewriter.js";
+import { parseTripQuery, buildTripEstimate, describeEstimate } from "../services/tripEstimator.js";
+import { getVirtualExpenses } from "./expenseController.js";
 import { loadAttractionContext, augmentTravelItems, persistItinerary } from "./itineraryController.js";
+import { asyncHandler } from "../utils/asyncHandler.js";
+import { resolveTrip, VIEW, OWN } from "../services/tripAccess.js";
 
-const PLAN_EDITING_ACTIONS = new Set([
+const MUTATING_ACTIONS = new Set([
   "reduce_budget",
   "increase_budget",
   "add_day",
@@ -39,21 +29,15 @@ const PLAN_EDITING_ACTIONS = new Set([
   "add_activity",
 ]);
 
-const MAX_MESSAGE_LENGTH = 1000;
-const DAY_MS = 86400000;
-const AI_SOURCES = new Set(["groq", "claude", "openai"]);
-
-const taka = (n) => `৳${Math.round(Number(n) || 0).toLocaleString("en-US")}`;
-
 function fillTemplate(template, vars) {
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => (vars[key] !== undefined && vars[key] !== null ? vars[key] : ""));
 }
 
 async function matchIntent(message) {
-  const intents = await ChatIntent.find({ is_active: true }).sort({ priority: -1 }).lean();
+  const intents = await ChatIntent.find({ is_active: true }).sort({ priority: -1 });
 
   for (const intent of intents) {
-    for (const pattern of intent.patterns || []) {
+    for (const pattern of intent.patterns) {
       let regex;
       try {
         regex = new RegExp(pattern, "i");
@@ -66,386 +50,277 @@ async function matchIntent(message) {
 
   const lower = message.toLowerCase();
   for (const intent of intents) {
-    if ((intent.keywords || []).some((k) => lower.includes(k.toLowerCase()))) return intent;
+    if (intent.keywords.some((k) => lower.includes(k.toLowerCase()))) return intent;
   }
 
   return intents.find((i) => i.code === "fallback") || intents[intents.length - 1] || null;
 }
 
-// ── "3 days in Sajek for 4 people" ───────────────────────────────────
-
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function totalCostFor(trip) {
+  const virtuals = await getVirtualExpenses(trip);
+  // Same rule the Budget page uses: an airfare the traveler excluded from
+  // the budget is shown but not counted against it.
+  return virtuals
+    .filter((e) => e.counts_toward_budget !== false)
+    .reduce((sum, e) => sum + e.amount, 0);
 }
 
-// Strips apostrophes so "Coxs Bazar" and "Cox's Bazar" both match.
-const plain = (s) => String(s || "").toLowerCase().replace(/['’]/g, "");
+async function loadTripWithHotels(tripId, userId) {
+  return resolveTrip(tripId, userId, {
+    level: VIEW,
+    populate: [
+      "hotel_id",
+      "hotel_selections.hotel_id",
+      ["destination_id", "name country country_code currency pricing_currency timezone"],
+    ],
+  });
+}
 
-/** The catalogue destination the message names, preferring the longest match. */
-async function findNamedDestination(message) {
-  const text = plain(message);
-  const destinations = await Destination.find({ is_active: true })
-    .select("slug name aliases country country_code avg_daily_cost recommended_days is_international")
-    .lean();
+async function applyItineraryEdit(trip, instruction) {
+  const beforeTotal = await totalCostFor(trip);
+  const beforeCount = await ItineraryItem.countDocuments({ trip_id: trip._id });
 
-  let best = null;
-  for (const d of destinations) {
-    for (const name of [d.name, ...(d.aliases || [])]) {
-      const n = plain(name);
-      if (n.length < 3) continue;
-      if (new RegExp(`\\b${escapeRegex(n)}\\b`).test(text) && (!best || n.length > best.length)) {
-        best = { destination: d, length: n.length };
-      }
-    }
+  const { attractions, candidateCities, mustVisitIds, mealGuidance } = await loadAttractionContext(trip);
+  const existingItems = await ItineraryItem.find({ trip_id: trip._id }).sort({ day: 1, time: 1 });
+
+  const { items, provider } = await adjustItineraryWithAI(trip, attractions, existingItems, instruction, candidateCities, mustVisitIds, mealGuidance);
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("the AI returned an empty or invalid itinerary");
   }
-  return { destination: best?.destination || null, known: destinations };
-}
 
-export function parseTripQuery(message) {
-  const days = message.match(/(\d{1,2})\s*-?\s*(day|days|night|nights)\b/i);
-  const people =
-    message.match(/(\d{1,2})\s*(people|persons?|travell?ers?|adults|pax|friends|of us)\b/i) ||
-    message.match(/\bfor\s+(\d{1,2})\b(?!\s*(day|night))/i);
-  let tier = "mid";
-  if (/\b(luxury|luxurious|premium|5[- ]?star|upscale)\b/i.test(message)) tier = "luxury";
-  else if (/\b(cheap|budget|backpack\w*|low[- ]cost|affordable)\b/i.test(message)) tier = "budget";
+  await augmentTravelItems(items, trip);
+  const created = await persistItinerary(trip, items);
 
-  const nights = days && /night/i.test(days[2]);
+  const tripAfter = await loadTripWithHotels(trip._id, trip.user_id);
+  const afterTotal = await totalCostFor(tripAfter);
+  const days = created.reduce((max, i) => Math.max(max, i.day), trip.duration_days || 0);
+
   return {
-    days: days ? Math.min(30, Number(days[1]) + (nights ? 1 : 0)) : null,
-    travelers: people ? Math.min(20, Math.max(1, Number(people[1]))) : 1,
-    tier,
+    provider,
+    total_cost: afterTotal,
+    days,
+    saved: Math.max(0, beforeTotal - afterTotal),
+    applied_changes: {
+      action: "",
+      items_added: Math.max(0, created.length - beforeCount),
+      items_removed: Math.max(0, beforeCount - created.length),
+      items_updated: Math.min(beforeCount, created.length),
+      cost_delta: afterTotal - beforeTotal,
+    },
   };
 }
 
-async function planEnquiry(message, trip, explicit) {
-  const { destination, known } = await findNamedDestination(message);
+function buildWeatherReply(result) {
+  const lines = [result.summary];
 
-  if (!destination) {
-    // Not a cost question at all: leave the matched intent alone.
-    if (!explicit) return null;
+  for (const swap of result.swaps.slice(0, 6)) {
+    lines.push(`• Day ${swap.day}, ${swap.time} — "${swap.from.activity}" → ${swap.to.activity} (${swap.to.detail})`);
+  }
+  if (result.swaps.length > 6) {
+    lines.push(`• …and ${result.swaps.length - 6} more`);
+  }
+  for (const miss of result.unmatched.slice(0, 3)) {
+    lines.push(`• Day ${miss.day}, ${miss.time} — "${miss.activity}": ${miss.reason}`);
+  }
+
+  return lines.join("\n");
+}
+
+
+/**
+ * "I want to go to Sajek for 3 days" — a question about a place, not an
+ * instruction to edit a plan.
+ *
+ * This runs before every other branch because the failure it prevents is the
+ * worst one available: the add-an-activity pattern matches "i want to go
+ * to…", so naming any destination used to rewrite whatever itinerary
+ * happened to be open. A first-time user with no trip got that too, against
+ * whichever trip id was left in their browser.
+ *
+ * Returns null when the message is genuinely about the open trip, so normal
+ * editing is untouched.
+ */
+async function tryPlanEnquiry({ message, trip, user, intent }) {
+  const explicit = intent.action?.type === "plan_enquiry";
+  const parsed = await parseTripQuery(message, { defaultOrigin: user.city || "Dhaka" });
+
+  if (!parsed.destination) {
     // "How much will this cost?" with a trip open is a question about that
-    // trip, so it goes to the budget answer instead.
+    // trip. plan_enquiry outranks ask_budget in the match, so it has to hand
+    // the message over rather than just decline.
     if (trip) return { delegateTo: "ask_budget" };
-    const examples = known
-      .filter((d) => d.country_code === "BD")
+    if (!explicit) return null;
+    const examples = parsed.known_destinations
+      .filter((d) => !d.is_international)
       .slice(0, 4)
       .map((d) => d.name)
       .join(", ");
     return {
       reply:
         "Tell me where you're thinking of going and I'll work out what it costs — " +
-        `something like "3 days in Cox's Bazar for 2 people". I have figures for ${known.length} destinations, including ${examples}.`,
+        `something like "3 days in Cox's Bazar for 2 people". I have figures for ${parsed.known_destinations.length} destinations, including ${examples}.`,
+      source: "database",
     };
   }
 
-  // Naming the trip that's already open is a question about that trip.
-  if (!explicit && trip && plain(trip.destination) === plain(destination.name)) return null;
+  // A message about the trip already open belongs to the normal edit flow.
+  if (!explicit && trip) {
+    const tripPlaces = [trip.destination, trip.entry_city].filter(Boolean).map((n) => n.toLowerCase());
+    if (tripPlaces.includes(parsed.destination.name.toLowerCase())) return null;
+  }
 
-  const parsed = parseTripQuery(message);
-  const days = parsed.days || destination.recommended_days || 3;
-  const estimate = await estimateTripBudget({
-    destinations: [destination],
-    days,
+  const estimate = await buildTripEstimate({
+    destination: parsed.destination,
+    days: parsed.days,
     travelers: parsed.travelers,
     tier: parsed.tier,
+    origin: parsed.origin,
   });
 
-  const tierLabel = { budget: "budget", mid: "mid-range", luxury: "luxury" }[parsed.tier];
-  const who = parsed.travelers === 1 ? "1 person" : `${parsed.travelers} people`;
-  const lines = [`**${days} days in ${destination.name} for ${who}**`];
-  if (!estimate.has_benchmark) {
-    lines.push("I don't have cost data for that destination yet.");
-  } else {
-    lines.push(`About ${taka(estimate.estimated_total)} at a ${tierLabel} level, before getting there and back.`);
-    for (const line of estimate.lines) lines.push(`• ${line.label}: ${taka(line.amount)}`);
-    lines.push(`The bare minimum — beds, food and local transport at budget level — is about ${taka(estimate.minimum_total)}.`);
-  }
-  lines.push(
-    trip && plain(trip.destination) !== plain(destination.name)
-      ? `_Your ${trip.destination} trip hasn't been changed. Use Plan a trip to start a ${destination.name} one._`
-      : "_Ready to go? Use Plan a trip to save it._"
-  );
-  return { reply: lines.join("\n"), estimate };
-}
+  const { reply, source } = await describeEstimate(estimate);
 
-// ── Answers built from the open trip ─────────────────────────────────
+  // Naming a different place while a trip is open is ambiguous — answer the
+  // question, then say plainly that nothing was changed.
+  const note =
+    trip && trip.destination.toLowerCase() !== parsed.destination.name.toLowerCase()
+      ? `\n\n_Your ${trip.destination} trip hasn't been changed. Use Plan New Trip to start a ${parsed.destination.name} one._`
+      : "\n\n_Ready to book it? Use Plan New Trip and I'll build the day-by-day plan._";
 
-async function weatherReply(trip, { asked }) {
-  const days = await resolveTripDays(trip);
-  const wet = rainyDays(days);
-  const known = days.filter((d) => d.forecast);
-  if (known.length === 0) {
-    return `I don't have weather data for ${trip.destination} yet, so I can't say how your days look.`;
-  }
-
-  const span = days.length === 1 ? "your 1 day" : `your ${days.length} days`;
-  const lines = [];
-  if (asked === "rain") {
-    lines.push(
-      wet.length === 0
-        ? `Good news: no rain is expected on ${days.length === 1 ? "your day" : `any of ${span}`} in ${trip.destination}.`
-        : `${wet.length} of ${span} in ${trip.destination} ${wet.length === 1 ? "looks" : "look"} wet:`
-    );
-  } else {
-    lines.push(`Weather for ${span} in ${trip.destination}:`);
-  }
-
-  const shown = asked === "rain" ? days.filter((d) => wet.some((w) => w.day === d.day)) : known;
-  for (const d of shown.slice(0, 10)) {
-    const f = d.forecast;
-    const rain = f.rain_chance_pct != null ? `, ${f.rain_chance_pct}% chance of rain` : "";
-    lines.push(`• Day ${d.day}: ${f.description}, ${Math.round(f.temp_min_c)}–${Math.round(f.temp_max_c)} °C${rain}`);
-  }
-  if (known.some((d) => d.forecast.source === "climate-normal")) {
-    lines.push("_Days beyond the forecast window show the typical weather for that month._");
-  }
-  if (asked === "rain" && wet.length > 0) {
-    lines.push("Keep those days for museums, markets and cafés, and save the boat trips and viewpoints for the dry ones.");
-  }
-  return lines.join("\n");
-}
-
-async function budgetVars(trip) {
-  const summary = await buildBudgetSummary(trip);
-  return {
-    total_cost: (trip.estimated_total || summary.spent || 0).toLocaleString("en-US"),
-    budget: (trip.budget || 0).toLocaleString("en-US"),
-    spentLine:
-      summary.expense_count > 0
-        ? `So far you've logged ${taka(summary.spent)} across ${summary.expense_count} expense${summary.expense_count === 1 ? "" : "s"}, leaving ${taka(summary.remaining)}.`
-        : "You haven't logged any expenses yet.",
-  };
-}
-
-// ── Changing the plan ────────────────────────────────────────────────
-
-const planCost = (items) => items.reduce((sum, i) => sum + (Number(i.est_cost) || 0), 0);
-
-function weatherSwapReply(result) {
-  const lines = [result.summary];
-  for (const swap of result.swaps.slice(0, 6)) {
-    lines.push(`• Day ${swap.day}, ${swap.time}: "${swap.from.activity}" → ${swap.to.activity} (${swap.to.detail})`);
-  }
-  if (result.swaps.length > 6) lines.push(`• …and ${result.swaps.length - 6} more`);
-  for (const miss of result.unmatched.slice(0, 3)) {
-    lines.push(`• Day ${miss.day}, ${miss.time}: "${miss.activity}" — ${miss.reason}`);
-  }
-  return lines.join("\n");
-}
-
-/**
- * Rewrites the plan with the AI planner, using the traveller's message as the
- * instruction. Throws, leaving the plan as it was, if no provider answers.
- */
-async function applyItineraryEdit(trip, instruction, action) {
-  const before = await ItineraryItem.find({ trip_id: trip._id }).sort({ day: 1, time: 1 });
-  const { attractions, candidateCities, mustVisitIds, mealGuidance } = await loadAttractionContext(trip);
-
-  const { items, provider } = await adjustItineraryWithAI(
-    trip, attractions, before, instruction, candidateCities, mustVisitIds, mealGuidance
-  );
-  if (!Array.isArray(items) || items.length === 0) {
-    throw new Error("the planner returned an empty itinerary");
-  }
-
-  // Adding or dropping a day changes the trip itself, not only its plan, so
-  // the end date follows the new last day. Other edits keep the dates.
-  const lastDay = items.reduce((max, i) => Math.max(max, Number(i.day) || 0), 0);
-  const lengthBefore = tripLength(trip);
-  if ((action === "add_day" || action === "remove_day") && lastDay > 0 && lastDay !== lengthBefore) {
-    const start = new Date(trip.start_date);
-    start.setUTCHours(0, 0, 0, 0);
-    trip.end_date = new Date(start.getTime() + (lastDay - 1) * DAY_MS);
-  }
-
-  await augmentTravelItems(items, trip);
-  const created = await persistItinerary(trip, items);
-
-  const costBefore = planCost(before);
-  const costAfter = planCost(created);
-  return {
-    provider,
-    days: tripLength(trip),
-    lengthBefore,
-    costBefore,
-    costAfter,
-    applied_changes: {
-      action,
-      items_added: Math.max(0, created.length - before.length),
-      items_removed: Math.max(0, before.length - created.length),
-      items_updated: Math.min(before.length, created.length),
-      cost_delta: Math.round(costAfter - costBefore),
-    },
-  };
-}
-
-function editReply(trip, intent, result) {
-  const lines = [`Done — I've reworked your ${trip.destination} plan (${intent.label.toLowerCase()}).`];
-  if (result.days !== result.lengthBefore) {
-    const direction = result.days < result.lengthBefore ? "down" : "up";
-    lines.push(`The trip is now ${result.days} day${result.days === 1 ? "" : "s"} long, ${direction} from ${result.lengthBefore}.`);
-  }
-  const delta = result.costAfter - result.costBefore;
-  lines.push(
-    delta === 0
-      ? `The planned activities still come to ${taka(result.costAfter)}.`
-      : `The planned activities now come to ${taka(result.costAfter)}, ${delta < 0 ? "down" : "up"} ${taka(Math.abs(delta))} from ${taka(result.costBefore)}.`
-  );
-  lines.push("_Check the Itinerary page — you can still move or remove anything by hand._");
-  return lines.join("\n");
+  return { reply: reply + note, source, estimate };
 }
 
 async function findOrCreateSession({ userId, tripId, sessionId }) {
-  if (sessionId && mongoose.isValidObjectId(sessionId)) {
-    const existing = await ChatSession.findOne({ _id: sessionId, user_id: userId, trip_id: tripId || null });
+  if (sessionId) {
+    const existing = await ChatSession.findOne({ _id: sessionId, user_id: userId });
     if (existing) return existing;
   }
-  const existing = await ChatSession.findOne({ user_id: userId, trip_id: tripId || null }).sort({ last_message_at: -1 });
-  if (existing) return existing;
+  if (tripId) {
+    const existing = await ChatSession.findOne({ user_id: userId, trip_id: tripId }).sort({ last_message_at: -1 });
+    if (existing) return existing;
+  }
   return new ChatSession({ user_id: userId, trip_id: tripId || null });
 }
 
-// ── Handlers ─────────────────────────────────────────────────────────
-
 export const getQuickActions = asyncHandler(async (req, res) => {
-  const intents = await ChatIntent.find({ is_active: true, is_quick_action: true })
-    .sort({ quick_action_order: 1 })
-    .lean();
+  const intents = await ChatIntent.find({ is_active: true, is_quick_action: true }).sort({ quick_action_order: 1 });
   res.json({
-    quick_actions: intents.map((i) => ({ code: i.code, label: i.quick_action_label || i.label })),
+    quick_actions: intents.map((i) => ({ code: i.code, label: i.quick_action_label })),
   });
 });
 
 export const getSession = asyncHandler(async (req, res) => {
-  const tripId = req.query.trip_id || null;
-  if (tripId && !mongoose.isValidObjectId(tripId)) return res.json({ session: null });
-  const session = await ChatSession.findOne({ user_id: req.user._id, trip_id: tripId })
-    .sort({ last_message_at: -1 })
-    .lean();
+  const filter = { user_id: req.user._id };
+  if (req.query.trip_id) filter.trip_id = req.query.trip_id;
+  const session = await ChatSession.findOne(filter).sort({ last_message_at: -1 });
   res.json({ session: session || null });
 });
 
 export const sendMessage = asyncHandler(async (req, res) => {
-  const message = String(req.body?.message || "").trim();
+  const message = req.body.message?.trim();
   if (!message) return res.status(400).json({ message: "message is required" });
-  if (message.length > MAX_MESSAGE_LENGTH) {
-    return res.status(400).json({ message: `Keep messages under ${MAX_MESSAGE_LENGTH} characters` });
-  }
 
-  const tripId = req.body?.trip_id || null;
+  const tripId = req.body.trip_id || null;
   let trip = null;
   let role = null;
   if (tripId) {
-    ({ trip, role } = await resolveTrip(tripId, req.user._id, { level: VIEW }));
+    ({ trip, role } = await loadTripWithHotels(tripId, req.user._id));
     if (!trip) return res.status(404).json({ message: "Trip not found" });
   }
-  // The rainy-day rewrite only moves rows, so anyone who may edit the trip
-  // can ask for it. An AI edit replaces every row, so it is kept to the
-  // owner: two people doing that at once would silently lose one rewrite.
-  const mayEdit = role === OWN || role === EDIT;
-  const mayRewrite = role === OWN;
+
+  // A chat edit doesn't patch the plan — it regenerates it, deleting and
+  // recreating every row. Two people doing that at once would silently throw
+  // one of them away, so for now the AI may only rewrite the owner's plan.
+  // Everyone with access can still ask it questions.
+  const mayEditWithAI = role === OWN;
 
   let intent = await matchIntent(message);
-  if (!intent) return res.status(503).json({ message: "No chat intents are configured — run the seed script." });
+  if (!intent) return res.status(500).json({ message: "No chat intents are configured — run the seed script." });
 
   const vars = {
     traveler_name: req.user.name,
     destination: trip?.destination || "",
-    days: trip ? tripLength(trip) : "",
+    days: trip?.duration_days || "",
     budget: trip?.budget || "",
     saved: 0,
     total_cost: 0,
   };
 
-  let reply;
+  let replyText;
   let source = "database";
   let appliedChanges = null;
-  const action = intent.action?.type || "none";
 
-  // A named destination is answered before anything else, so "I want to go
-  // to Sajek" is never mistaken for an edit to the trip that's open.
-  let enquiry = await planEnquiry(message, trip, action === "plan_enquiry");
+  let enquiry = await tryPlanEnquiry({ message, trip, user: req.user, intent });
+
+  // A handover replaces the matched intent and re-enters the normal flow.
   if (enquiry?.delegateTo) {
-    intent = (await ChatIntent.findOne({ code: enquiry.delegateTo, is_active: true }).lean()) || intent;
+    const delegate = await ChatIntent.findOne({ code: enquiry.delegateTo, is_active: true });
+    if (delegate) intent = delegate;
     enquiry = null;
   }
 
-  const currentAction = intent.action?.type || "none";
-
   if (enquiry) {
-    reply = enquiry.reply;
+    replyText = enquiry.reply;
+    source = enquiry.source;
   } else if (intent.requires_trip && !trip) {
-    reply = "I need a trip to work with first — open one from your dashboard, then ask me again.";
-  } else if (trip && (currentAction === "swap_weather_dependent" || PLAN_EDITING_ACTIONS.has(currentAction))) {
-    const isSwap = currentAction === "swap_weather_dependent";
-    const hasPlan = await ItineraryItem.exists({ trip_id: trip._id });
-
-    if (!hasPlan) {
-      reply = isSwap ? `${await weatherReply(trip, { asked: "rain" })}\n\n` : "";
-      reply +=
-        `_Your ${trip.destination} trip has no day-by-day plan yet. Generate one on the Itinerary page and I can ` +
-        (isSwap ? "move its outdoor activities off the wet days._" : "change it from here._");
-    } else if (isSwap && !mayEdit) {
-      reply = "Only people who can edit this trip can have the assistant reshuffle it for the weather.";
-    } else if (isSwap) {
-      const result = await planWeatherSwaps(trip, { apply: intent.action?.params?.dry_run === false });
-      reply = weatherSwapReply(result);
-      if (result.applied) {
-        appliedChanges = {
-          action: "swap_weather_dependent",
-          items_added: 0,
-          items_removed: 0,
-          items_updated: result.swaps.length,
-          cost_delta: Math.round(result.cost_delta || 0),
-        };
-      }
-    } else if (!mayRewrite) {
-      reply =
-        "This trip is shared with you, and an assistant edit rewrites the whole plan — so only its owner can ask for one. " +
-        "You can still add, move and remove activities yourself on the Itinerary page.";
-    } else {
-      try {
-        const result = await applyItineraryEdit(trip, message, currentAction);
-        if (AI_SOURCES.has(result.provider)) source = result.provider;
-        appliedChanges = result.applied_changes;
-        reply = editReply(trip, intent, result);
-      } catch (err) {
-        reply =
-          `I couldn't make that change (${err.message}). Nothing on your ${trip.destination} plan was changed — ` +
-          "try rephrasing it, or edit the Itinerary page directly.";
-      }
+    replyText = "I need an active trip to work with first — open one from your dashboard, then tell me what you'd like to change.";
+  } else if (intent.action.type === "swap_weather_dependent" && trip && !mayEditWithAI) {
+    replyText = "Only the owner of a shared trip can have the assistant reshuffle it for the weather.";
+  } else if (intent.action.type === "swap_weather_dependent" && trip) {
+    // FR-05 × FR-11 × FR-12, answered from stored data: the forecast picks
+    // the days, weather_dependent picks the activities, is_indoor picks the
+    // replacements. dry_run false means the traveler asked to apply it.
+    const result = await planWeatherSwaps(trip, { apply: intent.action.params?.dry_run === false });
+    replyText = buildWeatherReply(result);
+    if (result.applied) {
+      vars.total_cost = await totalCostFor(trip);
+      appliedChanges = {
+        action: "swap_weather_dependent",
+        items_added: 0,
+        items_removed: 0,
+        items_updated: result.swaps.length,
+        cost_delta: Math.round(result.cost_delta || 0),
+      };
     }
-  } else if (intent.code === "ask_weather") {
-    reply = trip
-      ? await weatherReply(trip, { asked: "forecast" })
-      : "Open a trip and I'll show the forecast for your dates. For the best months to visit a place, see its card on the Destinations page.";
-  } else if (intent.code === "ask_budget" && trip) {
-    const money = await budgetVars(trip);
-    reply = `${fillTemplate(intent.response_template, { ...vars, ...money })}\n${money.spentLine}`;
+  } else if (MUTATING_ACTIONS.has(intent.action.type) && trip && !mayEditWithAI) {
+    replyText =
+      "This trip is shared with you, and AI edits rewrite the whole itinerary — so only its owner can make them here. " +
+      "You can still add, move and remove activities yourself on the Itinerary page.";
+  } else if (MUTATING_ACTIONS.has(intent.action.type) && trip) {
+    try {
+      const result = await applyItineraryEdit(trip, message);
+      source = result.provider;
+      vars.saved = result.saved;
+      vars.total_cost = result.total_cost;
+      vars.days = result.days;
+      appliedChanges = { ...result.applied_changes, action: intent.action.type };
+      replyText = fillTemplate(intent.response_template, vars);
+    } catch (err) {
+      replyText = `I couldn't apply that change (${err.message}). Your itinerary hasn't been modified — try rephrasing, or check that an AI provider key is configured on the server.`;
+    }
   } else {
-    reply = fillTemplate(intent.response_template, vars);
+    if (trip) vars.total_cost = await totalCostFor(trip);
+    replyText = fillTemplate(intent.response_template, vars);
   }
 
-  const session = await findOrCreateSession({ userId: req.user._id, tripId, sessionId: req.body?.session_id });
+  const session = await findOrCreateSession({ userId: req.user._id, tripId, sessionId: req.body.session_id });
   session.messages.push({ role: "user", content: message });
   session.messages.push({
     role: "assistant",
-    content: reply,
+    content: replyText,
     intent_code: intent.code,
     source,
     applied_changes: appliedChanges,
   });
   session.last_message_at = new Date();
-  if (session.messages.length <= 2) session.title = message.slice(0, 60);
+  if (tripId && !session.trip_id) session.trip_id = tripId;
   await session.save();
 
   res.json({
-    reply,
+    reply: replyText,
     intent_code: intent.code,
     source,
     applied_changes: appliedChanges,
-    followup_suggestions: intent.followup_suggestions || [],
+    followup_suggestions: intent.followup_suggestions,
     session_id: session._id,
   });
 });

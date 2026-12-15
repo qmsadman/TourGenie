@@ -5,6 +5,7 @@ import ClimateNormal from "../models/ClimateNormal.js";
 import CostBenchmark from "../models/CostBenchmark.js";
 import Attraction from "../models/Attraction.js";
 import Hotel from "../models/Hotel.js";
+import Route from "../models/Route.js";
 import { findJourney } from "../services/journeyFinder.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
@@ -17,8 +18,8 @@ function escapeRegex(value) {
 export const listDestinations = asyncHandler(async (req, res) => {
   const filter = { is_active: true };
   if (req.query.country_code) filter.country_code = String(req.query.country_code).toUpperCase();
-  if (req.query.type) filter.type = String(req.query.type);
-  if (typeof req.query.q === "string" && req.query.q.trim()) {
+  if (req.query.type) filter.type = req.query.type;
+  if (req.query.q?.trim()) {
     const pattern = new RegExp(escapeRegex(req.query.q.trim()), "i");
     filter.$or = [
       { name: pattern },

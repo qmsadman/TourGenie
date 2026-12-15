@@ -5,22 +5,19 @@
 // portal answers three questions here — what points at this, may it be
 // removed outright, and what does "delete" mean if not.
 import Trip from "../models/Trip.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
 import ItineraryItem from "../models/ItineraryItem.js";
 import Review from "../models/Review.js";
 import Attraction from "../models/Attraction.js";
 import Hotel from "../models/Hotel.js";
 import Destination from "../models/Destination.js";
+import TransportOption from "../models/TransportOption.js";
 import HotelRate from "../models/HotelRate.js";
 import Expense from "../models/Expense.js";
 import PackingList from "../models/PackingList.js";
 import ChatSession from "../models/ChatSession.js";
 import Route from "../models/Route.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const HotelBooking = laterModel("HotelBooking");
-const TransportOption = laterModel("TransportOption");
 
 /**
  * Everything pointing at one record, as { label, count } rows.

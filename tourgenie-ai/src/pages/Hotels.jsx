@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Star, Wifi, CheckCircle2, ArrowUpDown, AlertCircle, MapPin } from "lucide-react";
+import { Star, Wifi, Loader2, CheckCircle2, ArrowUpDown, AlertCircle, MapPin } from "lucide-react";
 import AppShell from "../components/AppShell";
 import { NoTripState } from "../components/ui/States";
 import { CardSkeleton } from "../components/Skeleton";
@@ -242,7 +242,7 @@ export default function Hotels() {
       ) : hotels.length === 0 ? (
         <div className="bg-surface border border-dashed border-sand rounded-2xl p-12 text-center">
           <p className="text-ink-600 text-sm">
-            No hotels are recorded for {trip?.multi_city ? activeCity : trip?.destination} yet — run the seed script to load the catalogue.
+            No seeded hotels for {trip?.multi_city ? activeCity : trip?.destination} yet — add some via the admin console or the seed script.
           </p>
         </div>
       ) : (

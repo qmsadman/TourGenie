@@ -1,22 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { chatApi } from "../lib/api";
-import { useAuth } from "./AuthContext";
+import { chatApi, getToken } from "../lib/api";
 import { useCurrentTrip } from "./TripContext";
 
-// The dock in AppShell can be opened from any page — but AppShell is rendered
-// per page, so it unmounts on every navigation. Keeping the conversation here,
-// above the router, is what lets the thread survive moving between pages.
+// The assistant used to live only at /chat, so asking it to change something
+// meant leaving whatever page you were looking at. The dock in AppShell can be
+// opened from anywhere — but AppShell is rendered per-page, so it unmounts on
+// every navigation. Keeping the conversation here, above the router, is what
+// lets the thread survive moving between Itinerary, Budget and Hotels.
 const ChatContext = createContext(null);
 
 export const GREETING = {
   role: "assistant",
   content:
-    "Hello. Tell me where you'd like to go and for how long, and I'll estimate what it costs. With a trip open, ask how your budget stands or what the weather will be — or tell me what to change, like \"make it cheaper\" or \"what if it rains?\"",
+    "Hello. I can adjust your itinerary, answer questions about the destination, weather, budget or transport, and rework the plan in plain language. Try one of the chips below, or just tell me what you'd like to change.",
 };
 
 export function ChatProvider({ children }) {
-  const { user } = useAuth();
-  const userId = user?.id || null;
   const { currentTripId } = useCurrentTrip();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([GREETING]);
@@ -40,32 +39,25 @@ export function ChatProvider({ children }) {
     if (open) setUnseen(false);
   }, [open]);
 
-  // Loaded once someone is signed in, not at page load, so signing in after
-  // the app has started still brings the chips.
   useEffect(() => {
-    if (!userId) {
-      setQuickActions([]);
-      return;
-    }
+    if (!getToken()) return;
     chatApi
       .quickActions()
       .then((res) => setQuickActions(res.quick_actions || []))
       .catch(() => setQuickActions([]));
-  }, [userId]);
+  }, []);
 
-  // Each trip (and each account) has its own thread. Switching either swaps
-  // the conversation, so nothing carries over to the next person or trip.
+  // Each trip has its own thread. Switching trips swaps the conversation
+  // rather than carrying the previous trip's context across.
   useEffect(() => {
-    const key = `${userId}|${currentTripId || ""}`;
-    if (loadedFor.current === key) return;
-    loadedFor.current = key;
+    if (loadedFor.current === currentTripId) return;
+    loadedFor.current = currentTripId;
 
     setMessages([GREETING]);
     setSessionId(null);
     setError("");
-    if (!userId) setOpen(false);
 
-    if (!userId) return;
+    if (!currentTripId || !getToken()) return;
 
     chatApi
       .session(currentTripId)
@@ -76,7 +68,7 @@ export function ChatProvider({ children }) {
         }
       })
       .catch(() => {});
-  }, [userId, currentTripId]);
+  }, [currentTripId]);
 
   const send = useCallback(
     async (msg) => {

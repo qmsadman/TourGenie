@@ -2,60 +2,74 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
-// Staff roles, least to most powerful. Travellers are everyone else.
-export const ROLES = ["traveler", "moderator", "admin", "owner"];
-
+// FR-02: verifies the JWT and attaches the requesting user to req.user
 export const protect = asyncHandler(async (req, res, next) => {
-  const header = req.headers.authorization || "";
-  if (!header.startsWith("Bearer ")) {
-    return res.status(401).json({ message: "Please log in to continue" });
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "Not authorized — no token provided" });
   }
 
+  const token = header.split(" ")[1];
   let decoded;
   try {
-    decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET);
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
   } catch {
-    return res.status(401).json({ message: "Your session has expired. Please log in again." });
+    return res.status(401).json({ message: "Not authorized — invalid or expired token" });
   }
 
   const user = await User.findById(decoded.id);
-  if (!user || !user.is_active || (decoded.tv ?? 0) !== (user.token_version || 0)) {
-    return res.status(401).json({ message: "Your account or session is no longer active" });
+  if (!user || !user.is_active) {
+    return res.status(401).json({ message: "Not authorized — account not found or deactivated" });
+  }
+
+  // A token signed before the password changed is spent. Tokens issued
+  // before `tv` existed carry no claim and read as 0, matching the default
+  // on the account, so the upgrade signs nobody out on its own.
+  if ((decoded.tv ?? 0) !== (user.token_version || 0)) {
+    return res.status(401).json({ message: "Not authorized — the password on this account changed. Sign in again." });
   }
 
   req.user = user;
   next();
 });
 
-// For routes that anyone may read but that answer a little differently when
-// you're signed in (the community feed marks your own likes and shows you your
-// own posts awaiting moderation). A missing or stale token is not an error
-// here: the request simply carries on as a guest.
+// For routes anyone may read but that show something extra to whoever is
+// logged in — the community feed marks the posts you've liked. A missing or
+// stale token is not an error here; it just means there is no `req.user`.
 export const optionalAuth = asyncHandler(async (req, res, next) => {
-  const header = req.headers.authorization || "";
-  if (header.startsWith("Bearer ")) {
-    try {
-      const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET);
-      const user = await User.findById(decoded.id);
-      if (user && user.is_active && (decoded.tv ?? 0) === (user.token_version || 0)) req.user = user;
-    } catch {
-      // An expired or forged token reads as signed out.
-    }
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return next();
+
+  try {
+    const decoded = jwt.verify(header.split(" ")[1], process.env.JWT_SECRET);
+    const user = await User.findById(decoded.id);
+    // Same version check as `protect` — a token the password change retired
+    // reads here as no token at all.
+    if (user?.is_active && (decoded.tv ?? 0) === (user.token_version || 0)) req.user = user;
+  } catch {
+    // Expired or forged — carry on as an anonymous reader.
   }
   next();
 });
 
-/**
- * Lets the request through only for the given roles. Use after protect.
- * The answer to anyone else is 403, not 404: the route exists, and saying so
- * costs nothing since every staff route sits under /api/admin anyway.
- */
-export function requireRole(...roles) {
-  return (req, res, next) => {
-    if (!req.user) return res.status(401).json({ message: "Please log in to continue" });
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ message: "You don't have permission to do that" });
+// Role-based access control (FR-20 through FR-24).
+//
+// The portal has three levels above a traveller, so a route declares the
+// floor it needs rather than everything sharing one "is admin" test:
+//   moderator — read the dashboards, moderate posts and reviews
+//   admin     — the above, plus catalogue CRUD, user status, exports
+//   owner     — the above, plus role changes and hard deletes
+export const ROLES = ["traveler", "moderator", "admin", "owner"];
+export const STAFF_ROLES = ["moderator", "admin", "owner"];
+
+export const requireRole =
+  (...roles) =>
+  (req, res, next) => {
+    if (!roles.includes(req.user?.role)) {
+      return res.status(403).json({ message: "You don't have access to that" });
     }
     next();
   };
-}
+
+// Kept for the routes that were written against it; "admin or above".
+export const adminOnly = requireRole("admin", "owner");

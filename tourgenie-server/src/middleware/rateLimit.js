@@ -1,9 +1,16 @@
-// In-process rate limiting.
+// How often one account may hit the admin API.
 //
-// Per-instance on purpose. There is one API process on free-tier hosting and
-// no Redis, so a limiter needing shared state would be a dependency that buys
-// nothing here. Run this on two instances and the ceiling doubles — it
-// loosens, it does not break.
+// The portal's lists are paginated now, but nothing stopped a caller asking
+// for page one four hundred times a second, and `GET /admin/exports/users`
+// walks a whole collection through a cursor on every call. An export loop is
+// the cheapest denial of service in the app, so reads and exports get
+// separate budgets: reads are generous enough that no honest admin meets
+// them, exports are counted in single figures.
+//
+// In-process and per-instance on purpose. There is one API process on
+// free-tier hosting and no Redis, so a limiter needing shared state would be
+// a dependency that buys nothing here. Run this on two instances and the
+// ceiling doubles — it loosens, it does not break.
 
 const buckets = new Map();
 
@@ -31,13 +38,16 @@ setInterval(() => {
   for (const [key, entry] of buckets) if (entry.reset <= now) buckets.delete(key);
 }, SWEEP_MS).unref?.();
 
-// Keyed by account where there is one. The sign-in limiters run before
-// anyone is identified, so they fall back to the address the request came from.
+// Keyed by account where there is one. The admin limiters all sit behind
+// `protect`; the sign-in limiters run before anyone is identified, so they
+// fall back to the address the request came from.
 const defaultKey = (req) => String(req.user?._id || req.ip);
 
 /**
  * @param {object} options
- *   name     — namespaces the counter, so two limiters never share a number
+ *   name     — namespaces the counter, so a request counted against the read
+ *              budget is also counted against the export budget rather than
+ *              the two sharing one number
  *   max      — requests allowed per window
  *   windowMs — the window
  *   message  — what the caller is told at the limit; a full sentence, because
@@ -65,12 +75,42 @@ export function rateLimit({ name, max, windowMs, message, key = defaultKey }) {
   };
 }
 
+// Every admin request. High enough that a screen opening six lists at once,
+// a page of typing into the search box and a full sweep of the catalogue tabs
+// all pass without noticing it.
+export const adminReadLimiter = rateLimit({
+  name: "admin",
+  max: 300,
+  windowMs: 60 * 1000,
+  message: "Too many admin requests in the last minute. Wait a moment and try again.",
+});
+
+// Confirming a trip renders a PDF and sends mail. It is the only endpoint a
+// logged-in traveller can use to make this server send email to themselves,
+// so it gets a ceiling — generous enough that confirming several trips in a
+// sitting never meets it.
+export const tripConfirmLimiter = rateLimit({
+  name: "trip-confirm",
+  max: 10,
+  windowMs: 10 * 60 * 1000,
+  message: "That's ten trip confirmations in ten minutes. Wait a few minutes before confirming another.",
+});
+
+// Exports read entire collections. Ten in ten minutes is more than a person
+// downloads and far less than a loop wants.
+export const adminExportLimiter = rateLimit({
+  name: "export",
+  max: 10,
+  windowMs: 10 * 60 * 1000,
+  message: "That's ten exports in ten minutes. Wait a few minutes before downloading another.",
+});
+
 /**
  * A limiter that counts only what it is told to.
  *
- * Sign-in needs guessing protection, not load protection, and counting every
- * attempt would ration people who type their password correctly. So the
- * window counts wrong answers: `guard` reads the
+ * The password prompt needs guessing protection, not load protection, and
+ * counting attempts would lock an admin out for doing six legitimate
+ * deletions in a row. So the window counts wrong answers: `guard` reads the
  * standing count without adding to it, and the handler calls `penalise` when
  * the password comes back wrong.
  */
@@ -91,9 +131,20 @@ export function failureLimit({ name, max, windowMs, message, key = defaultKey })
   };
 }
 
+// Five wrong passwords in fifteen minutes, per account. Correct ones are
+// free.
+export const reauthLimiter = failureLimit({
+  name: "reauth",
+  max: 5,
+  windowMs: 15 * 60 * 1000,
+  message: "Too many incorrect password confirmations. Try again in a few minutes.",
+});
+
+
 // ── Sign-in and account creation ──────────────────────────────────────
 //
-// Without these, POST /auth/login would answer an unlimited number of guesses at a
+// Everything above protects the admin API. The front door had nothing at
+// all: POST /auth/login would answer an unlimited number of guesses at a
 // password, and POST /auth/register would create an unlimited number of
 // accounts.
 //
@@ -121,41 +172,4 @@ export const authWriteLimiter = rateLimit({
   max: 20,
   windowMs: 15 * 60 * 1000,
   message: "Too many requests from this device. Wait a few minutes and try again.",
-});
-
-// ── Admin console ─────────────────────────────────────────────────────
-
-// Generous: a staff member paging through lists makes many reads a minute.
-export const adminReadLimiter = rateLimit({
-  name: "admin",
-  max: 300,
-  windowMs: 60 * 1000,
-  message: "Too many admin requests in the last minute. Wait a moment and try again.",
-});
-
-// Exports stream whole collections, so they are rationed.
-export const adminExportLimiter = rateLimit({
-  name: "export",
-  max: 10,
-  windowMs: 10 * 60 * 1000,
-  message: "That's ten exports in ten minutes. Wait a few minutes before downloading another.",
-});
-
-// Wrong passwords when a staff member re-confirms before a sensitive action.
-export const reauthLimiter = failureLimit({
-  name: "reauth",
-  max: 5,
-  windowMs: 15 * 60 * 1000,
-  message: "Too many incorrect password confirmations. Try again in a few minutes.",
-});
-
-// Confirming a trip renders a PDF and sends mail. It is the only endpoint a
-// logged-in traveller can use to make this server send email to themselves,
-// so it gets a ceiling — generous enough that confirming several trips in a
-// sitting never meets it.
-export const tripConfirmLimiter = rateLimit({
-  name: "trip-confirm",
-  max: 10,
-  windowMs: 10 * 60 * 1000,
-  message: "That's ten trip confirmations in ten minutes. Wait a few minutes before confirming another.",
 });

@@ -19,6 +19,7 @@ import FlightSearch from "../components/FlightSearch";
 import WeatherBadge, { WeatherDetail } from "../components/WeatherBadge";
 import GenerationProgress from "../components/GenerationProgress";
 import RainyDayPlan from "../components/RainyDayPlan";
+import VisaChecklistPanel from "../components/VisaChecklistPanel";
 import Money from "../components/Money";
 import Skeleton, { DayCardSkeleton, PanelSkeleton } from "../components/Skeleton";
 import { tripsApi, itineraryApi, weatherApi, nearbyApi, notificationApi } from "../lib/api";
@@ -1175,6 +1176,10 @@ export default function Itinerary() {
               </>
             )}
           </div>
+
+          {trip?._id && (
+            <VisaChecklistPanel tripId={trip._id} canEdit={canEditTrip} />
+          )}
 
           {/* FR-03 — the one action that leaves the traveller holding a copy
               of the plan outside the app. Owner-only, matching the API. */}

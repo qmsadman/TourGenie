@@ -11,22 +11,19 @@ import mongoose from "mongoose";
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
 import ItineraryItem from "../models/ItineraryItem.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
 import Expense from "../models/Expense.js";
 import Document from "../models/Document.js";
 import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
 import Report from "../models/Report.js";
+import Notification from "../models/Notification.js";
 import ChatSession from "../models/ChatSession.js";
 import PackingList from "../models/PackingList.js";
 import PasswordReset from "../models/PasswordReset.js";
 import AdminNote from "../models/AdminNote.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const HotelBooking = laterModel("HotelBooking");
-const Notification = laterModel("Notification");
-const TripShare = laterModel("TripShare");
+import TripShare from "../models/TripShare.js";
 
 /** What deleting this account would take with it — shown before confirming. */
 export async function summariseAccountFootprint(userId) {
@@ -204,9 +201,12 @@ export async function anonymiseAccount(userId, actorId) {
   user.city = "";
   user.date_of_birth = null;
   user.email_verified = false;
-  // A random hash rather than an empty one: `password_hash` is required, and
-  // an empty string would be a password bcrypt could be asked to match.
+  // A random value rather than an empty one: an empty string would be a
+  // password bcrypt could be asked to match.
   user.password_hash = crypto.randomBytes(32).toString("hex");
+  // Unlink Google too. Left in place, that Google account could never sign
+  // up again: it would keep finding this closed, anonymised row.
+  user.identities = [];
   user.is_active = false;
   user.deleted_at = new Date();
   user.deleted_by = actorId || null;

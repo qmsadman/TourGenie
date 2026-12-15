@@ -6,8 +6,10 @@ import {
   forgotPassword,
   verifyOtp,
   resetPassword,
-  changePassword,
   updateMe,
+  changePassword,
+  authProviders,
+  googleLogin,
 } from "../controllers/authController.js";
 import { protect } from "../middleware/auth.js";
 import { loginFailureLimiter, authWriteLimiter } from "../middleware/rateLimit.js";
@@ -19,10 +21,15 @@ router.post("/register", authWriteLimiter, register);
 // password, so signing in correctly is never rationed.
 router.post("/login", loginFailureLimiter.guard, login);
 router.get("/me", protect, getMe);
-// Account settings — profile, preferences and language.
-router.patch("/me", protect, updateMe);
 
-// Changing a known password. Ends every other session on the account.
+// Federated sign-in. /providers tells the client which buttons to draw;
+// /google trades a Google ID token for a TourGenie session. As with /login,
+// only failed attempts count against the limiter.
+router.get("/providers", authProviders);
+router.post("/google", loginFailureLimiter.guard, googleLogin);
+
+// Account settings — profile, preferences, and changing a known password.
+router.patch("/me", protect, updateMe);
 router.post("/change-password", protect, changePassword);
 
 // Password recovery — /forgot-password doubles as the resend endpoint.

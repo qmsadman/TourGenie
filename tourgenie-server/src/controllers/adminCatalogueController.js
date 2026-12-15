@@ -14,6 +14,7 @@ import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
 import Attraction from "../models/Attraction.js";
 import Hotel from "../models/Hotel.js";
+import TransportOption from "../models/TransportOption.js";
 import FlightOption from "../models/FlightOption.js";
 import Airport from "../models/Airport.js";
 import HotelRate from "../models/HotelRate.js";
@@ -22,17 +23,13 @@ import NearbyService from "../models/NearbyService.js";
 import ExpenseCategory from "../models/ExpenseCategory.js";
 import InterestTag from "../models/InterestTag.js";
 import CarbonFactor from "../models/CarbonFactor.js";
+import ItineraryTemplate from "../models/ItineraryTemplate.js";
 import PackingTemplate from "../models/PackingTemplate.js";
 import ChatIntent from "../models/ChatIntent.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { parseListQuery, paginate } from "../utils/adminList.js";
 import { recordAudit, diffFields } from "../services/auditLog.js";
 import { referencesTo, blockers, softDelete, restore } from "../services/catalogueGuards.js";
-import { laterModel, modelAvailable } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const TransportOption = laterModel("TransportOption");
-const ItineraryTemplate = laterModel("ItineraryTemplate");
 
 const RESOURCES = {
   destinations: {
@@ -210,19 +207,6 @@ const RESOURCES = {
 };
 
 export const RESOURCE_NAMES = Object.keys(RESOURCES);
-
-/**
- * Lets a catalogue write through only once the resource's model exists.
- * Transport options and itinerary templates are built in a later week; until
- * then they list as empty, and adding to them is refused rather than failing.
- */
-export function requireBuiltResource(req, res, next) {
-  const config = RESOURCES[req.params.resource];
-  if (config && !modelAvailable(config.Model.modelName)) {
-    return res.status(404).json({ message: `The ${req.params.resource} catalogue isn't available yet.` });
-  }
-  next();
-}
 
 function resolve(req, res) {
   const config = RESOURCES[req.params.resource];

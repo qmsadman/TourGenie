@@ -1,5 +1,4 @@
 import Trip from "../models/Trip.js";
-import Expense from "../models/Expense.js";
 import Destination from "../models/Destination.js";
 import Country from "../models/Country.js";
 import TransportOption from "../models/TransportOption.js";
@@ -608,13 +607,8 @@ export const deleteTrip = asyncHandler(async (req, res) => {
   const trip = await findTripForUser(req.params.id, req.user._id, { level: OWN });
   if (!trip) return res.status(404).json({ message: "Trip not found" });
   await Trip.findByIdAndDelete(trip._id);
-  // The invitations die with the trip they let people into, and so do its
-  // expenses and itinerary, which mean nothing without it.
-  await Promise.all([
-    TripShare.deleteMany({ trip_id: trip._id }),
-    Expense.deleteMany({ trip_id: trip._id }),
-    ItineraryItem.deleteMany({ trip_id: trip._id }),
-  ]);
+  // The invitations die with the trip they let people into.
+  await TripShare.deleteMany({ trip_id: trip._id });
   res.json({ message: "Trip deleted" });
 });
 

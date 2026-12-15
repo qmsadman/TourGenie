@@ -1,11 +1,10 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { OAuth2Client } from "google-auth-library";
 import User from "../models/User.js";
 import Country from "../models/Country.js";
 import TripShare from "../models/TripShare.js";
-import Translation from "../models/Translation.js";
-import { loadRates, normalizeCode } from "../utils/currency.js";
 import PasswordReset, {
   OTP_TTL_SECONDS,
   RESEND_COOLDOWN_SECONDS,
@@ -13,12 +12,16 @@ import PasswordReset, {
   SEND_WINDOW_SECONDS,
   MAX_VERIFY_ATTEMPTS,
 } from "../models/PasswordReset.js";
+import Translation from "../models/Translation.js";
 import { sendMail, passwordResetEmail } from "../services/mailer.js";
 import { generateToken } from "../utils/generateToken.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
+import { loadRates, normalizeCode } from "../utils/currency.js";
 import { loginFailureLimiter } from "../middleware/rateLimit.js";
 
-// Login, register and /me all describe the account the same way.
+// Login, /me and the settings save all describe the account the same way.
+// They used to each pick their own subset, which is why the Plan Trip form's
+// `user.preferences` pre-fill never fired: nothing ever sent `preferences`.
 function publicUser(user) {
   return {
     id: user._id,
@@ -32,12 +35,15 @@ function publicUser(user) {
     city: user.city,
     avatar_url: user.avatar_url,
     date_of_birth: user.date_of_birth,
-    preferences: user.preferences,
-    // Kept alongside preferences.currency for callers that read it directly.
-    currency: user.preferences?.currency,
     email_verified: user.email_verified,
     created_at: user.created_at,
     last_login_at: user.last_login_at,
+    preferences: user.preferences,
+    // Which external providers can sign in to this account, e.g. ["google"].
+    linked_providers: (user.identities || []).map((identity) => identity.provider),
+    // Kept alongside preferences.currency because callers written before the
+    // full object was returned still read it.
+    currency: user.preferences?.currency,
   };
 }
 
@@ -45,85 +51,217 @@ const MIN_PASSWORD_LENGTH = 6;
 
 // Deliberately loose — it rejects what is obviously not an address (no @, no
 // dot in the domain, spaces) without trying to out-guess the RFC and turn
-// away someone's real, unusual mailbox. An address that isn't real is an
-// account that can never be recovered, because the reset code has nowhere
-// to go.
+// away someone's real, unusual mailbox.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
 
-// FR-01 — User Registration
-export const register = asyncHandler(async (req, res) => {
-  const name = String(req.body?.name || "").trim();
-  const email = String(req.body?.email || "").trim().toLowerCase();
-  const password = String(req.body?.password || "");
-
-  if (!name || !email || !password) {
-    return res.status(400).json({ message: "Name, email, and password are required" });
-  }
-  if (!EMAIL_PATTERN.test(email)) {
-    return res.status(400).json({ message: "That doesn't look like a valid email address" });
-  }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
-  }
-  // The country picker is optional; without it the account keeps the model's
-  // Bangladesh default. When one is sent it has to be a country we know, so
-  // the name and code stored on the user always agree with the catalogue.
-  const countryCode = String(req.body?.country_code || "").trim().toUpperCase();
-  let country = null;
-  if (countryCode) {
-    country = await Country.findOne({ code: countryCode, is_active: true }).select("code name").lean();
-    if (!country) {
-      return res.status(400).json({ message: "Choose a country from the list" });
-    }
-  }
-
-  if (await User.exists({ email })) {
-    return res.status(409).json({ message: "An account with this email already exists" });
-  }
-
-  const user = await User.create({
-    name,
-    email,
-    password_hash: await bcrypt.hash(password, 10),
-    ...(country
-      ? {
-          country: country.name,
-          country_code: country.code,
-          preferences: { currency: country.pricing_currency || "BDT" },
-        }
-      : {}),
-  });
-
-  // An invite sent before this address had an account has been waiting for
-  // exactly this moment — attach it now rather than leaving the sender
-  // wondering why nothing happened.
+// An invite sent before this address had an account has been waiting for
+// exactly this moment — attach it now rather than leaving the sender
+// wondering why nothing happened. Shared by password sign-up and the first
+// Google sign-in, which both create accounts.
+async function attachPendingInvites(user) {
   await TripShare.updateMany(
     { invited_email: user.email, status: "pending" },
     { $set: { shared_with_user_id: user._id, status: "accepted", accepted_at: new Date() } }
   );
+}
 
-  res.status(201).json({ token: generateToken(user), user: publicUser(user) });
+// FR-01 — User Registration
+export const register = asyncHandler(async (req, res) => {
+  const { name, email, password, language, country_code = "BD" } = req.body;
+
+  if (!name || !email || !password) {
+    return res.status(400).json({ message: "Name, email, and password are required" });
+  }
+
+  // Sign-up used to check only that these three were present: `a` was an
+  // acceptable password and `abc` an acceptable email — and an address that
+  // isn't real is an account that can never be recovered, because the reset
+  // code has nowhere to go. The rules now match the reset and change-password
+  // screens, which have always insisted on six characters.
+  if (!EMAIL_PATTERN.test(String(email).trim())) {
+    return res.status(400).json({ message: "That doesn't look like a valid email address" });
+  }
+  if (String(password).length < MIN_PASSWORD_LENGTH) {
+    return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+  if (!String(name).trim()) {
+    return res.status(400).json({ message: "Name can't be empty" });
+  }
+
+  const existing = await User.findOne({ email: email.toLowerCase() });
+  if (existing) {
+    return res.status(409).json({ message: "An account with this email already exists" });
+  }
+
+  const password_hash = await bcrypt.hash(password, 10);
+  const country = await Country.findOne({ code: String(country_code).toUpperCase(), is_core: true, is_active: true });
+  if (!country) return res.status(400).json({ message: "Please choose a supported country" });
+  const user = await User.create({
+    name: String(name).trim(),
+    email: email.toLowerCase().trim(),
+    password_hash,
+    language: language || "en",
+    country: country.name,
+    country_code: country.code,
+    preferences: { currency: country.pricing_currency },
+  });
+
+  await attachPendingInvites(user);
+
+  res.status(201).json({
+    message: "Account created — you can now log in",
+    user: { id: user._id, name: user.name, email: user.email, country: user.country, country_code: user.country_code },
+  });
 });
 
 // FR-02 — Login & Authentication
 export const login = asyncHandler(async (req, res) => {
-  const email = String(req.body?.email || "").trim().toLowerCase();
-  const password = String(req.body?.password || "");
+  const { email, password } = req.body;
   if (!email || !password) {
     return res.status(400).json({ message: "Email and password are required" });
   }
 
-  const user = await User.findOne({ email }).select("+password_hash");
-  // An unknown address is counted the same as a wrong password: a limiter
-  // that only fired on real accounts would tell an attacker which exist.
-  if (!user || !user.is_active || !(await bcrypt.compare(password, user.password_hash))) {
+  const user = await User.findOne({ email: email.toLowerCase() }).select("+password_hash");
+  if (!user || !user.is_active) {
+    // Counted the same as a wrong password: a limiter that only fires on
+    // real accounts would tell an attacker which addresses exist.
     loginFailureLimiter.penalise(req);
-    return res.status(401).json({ message: "Email or password is incorrect" });
+    return res.status(401).json({ message: "Invalid email or password" });
+  }
+
+  // An account made with "Sign in with Google" has no password to compare
+  // (bcrypt throws on a missing hash). Answered exactly like a wrong
+  // password, so the response doesn't reveal how the account signs in.
+  const match = user.password_hash ? await bcrypt.compare(password, user.password_hash) : false;
+  if (!match) {
+    loginFailureLimiter.penalise(req);
+    return res.status(401).json({ message: "Invalid email or password" });
+  }
+
+  // Recorded here or nowhere — the field existed from the start and nothing
+  // ever wrote it, so "last seen" was unanswerable.
+  user.last_login_at = new Date();
+  await user.save();
+
+  const token = generateToken(user);
+  res.json({ token, user: publicUser(user) });
+});
+
+// ── Federated sign-in (Sign in with Google) ──────────────────────────
+//
+// The browser shows Google's own button. Google hands it a signed ID token
+// (a JWT) describing the person; the browser posts that here. This server
+// checks the signature and audience with Google's public keys, finds or
+// creates the matching account, and from then on issues its own TourGenie
+// token exactly as password login does. Nothing downstream — `protect`,
+// roles, token_version — knows or cares how the person signed in.
+//
+// Configured by GOOGLE_CLIENT_ID alone. Without it the route answers 503 and
+// /auth/providers tells the client not to draw the button.
+
+let googleClient = null;
+function getGoogleClient() {
+  if (!process.env.GOOGLE_CLIENT_ID) return null;
+  googleClient ??= new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+  return googleClient;
+}
+
+// Which sign-in providers the client should offer. The Google client ID is
+// public by design (it is embedded in every page that shows the button), so
+// handing it out here keeps it configured in one place: the server's .env.
+export const authProviders = (req, res) => {
+  res.json({
+    google: process.env.GOOGLE_CLIENT_ID ? { client_id: process.env.GOOGLE_CLIENT_ID } : null,
+  });
+};
+
+export const googleLogin = asyncHandler(async (req, res) => {
+  const client = getGoogleClient();
+  if (!client) {
+    return res.status(503).json({ message: "Google sign-in isn't configured on this server." });
+  }
+
+  const { credential, country_code } = req.body || {};
+  if (!credential) return res.status(400).json({ message: "Google credential is required" });
+
+  // Verifies the signature against Google's published keys, the expiry, the
+  // issuer, and (the check that matters most) that the token was minted for
+  // this app's client ID. Without the audience check, a token Google issued
+  // to any other website would sign someone in here.
+  let profile;
+  try {
+    const ticket = await client.verifyIdToken({
+      idToken: String(credential),
+      audience: process.env.GOOGLE_CLIENT_ID,
+    });
+    profile = ticket.getPayload();
+  } catch {
+    loginFailureLimiter.penalise(req);
+    return res.status(401).json({ message: "Google sign-in failed. Please try again." });
+  }
+
+  if (!profile?.sub || !profile.email) {
+    return res.status(401).json({ message: "Google didn't share an email address for this account." });
+  }
+  const email = profile.email.toLowerCase().trim();
+
+  // 1. Someone who has signed in with this Google account before.
+  let user = await User.findOne({
+    identities: { $elemMatch: { provider: "google", subject: profile.sub } },
+  });
+  let created = false;
+
+  if (!user) {
+    // Everything past this point trusts the email address, so it has to be
+    // one Google has confirmed belongs to this person. Otherwise anyone could
+    // create a Google account claiming someone else's address and be linked
+    // into that person's TourGenie account.
+    if (!profile.email_verified) {
+      return res.status(401).json({
+        message: "Your Google email address isn't verified. Verify it with Google, or sign up with a password.",
+      });
+    }
+
+    // 2. An existing password account with the same address: link Google to it.
+    user = await User.findOne({ email });
+    if (user) {
+      user.identities.push({ provider: "google", subject: profile.sub, email, linked_at: new Date() });
+      // Google has just proven ownership of the mailbox.
+      user.email_verified = true;
+    } else {
+      // 3. Nobody yet: create the account. The Register page passes the home
+      //    country it shows; the Login page doesn't, so Bangladesh is assumed
+      //    and can be changed in Settings.
+      const code = String(country_code || "BD").toUpperCase();
+      const country =
+        (await Country.findOne({ code, is_core: true, is_active: true })) ||
+        (await Country.findOne({ code: "BD", is_core: true, is_active: true }));
+
+      user = new User({
+        name: String(profile.name || email.split("@")[0]).trim().slice(0, 80),
+        email,
+        avatar_url: profile.picture || null,
+        email_verified: true,
+        identities: [{ provider: "google", subject: profile.sub, email, linked_at: new Date() }],
+        ...(country && {
+          country: country.name,
+          country_code: country.code,
+          preferences: { currency: country.pricing_currency },
+        }),
+      });
+      created = true;
+    }
+  }
+
+  if (!user.is_active) {
+    return res.status(401).json({ message: "This account has been deactivated." });
   }
 
   user.last_login_at = new Date();
   await user.save();
-  res.json({ token: generateToken(user), user: publicUser(user) });
+  if (created) await attachPendingInvites(user);
+
+  res.status(created ? 201 : 200).json({ token: generateToken(user), user: publicUser(user), created });
 });
 
 // Returns the logged-in user's own profile
@@ -275,8 +413,8 @@ export const resetPassword = asyncHandler(async (req, res) => {
   if (!reset_token || !password) {
     return res.status(400).json({ message: "Reset token and new password are required" });
   }
-  if (String(password).length < MIN_PASSWORD_LENGTH) {
-    return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  if (String(password).length < 6) {
+    return res.status(400).json({ message: "Password must be at least 6 characters" });
   }
 
   let decoded;
@@ -315,46 +453,6 @@ export const resetPassword = asyncHandler(async (req, res) => {
   );
 
   res.json({ message: "Password updated — you can now log in." });
-});
-
-// Changing a password while logged in — the reset-by-email flow is for
-// people who can't. The current password is required so a walk-up on an
-// unlocked laptop can't lock the owner out of their own account.
-export const changePassword = asyncHandler(async (req, res) => {
-  const { current_password, new_password } = req.body || {};
-  if (!current_password || !new_password) {
-    return res.status(400).json({ message: "Current and new password are both required" });
-  }
-  if (String(new_password).length < MIN_PASSWORD_LENGTH) {
-    return res.status(400).json({ message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters` });
-  }
-
-  const user = await User.findById(req.user._id).select("+password_hash");
-  if (!user) return res.status(404).json({ message: "Account not found" });
-
-  const match = await bcrypt.compare(current_password, user.password_hash);
-  if (!match) return res.status(401).json({ message: "That isn't your current password" });
-
-  if (await bcrypt.compare(new_password, user.password_hash)) {
-    return res.status(400).json({ message: "The new password is the same as the current one" });
-  }
-
-  user.password_hash = await bcrypt.hash(new_password, 10);
-  // Same as the reset flow: every other session on this account ends here.
-  user.token_version = (user.token_version || 0) + 1;
-  await user.save();
-
-  // Any outstanding reset code is void — the password it was issued for is
-  // gone.
-  await PasswordReset.updateMany(
-    { user_id: user._id, consumed_at: null },
-    { $set: { expires_at: new Date() } }
-  );
-
-  // Including the session doing the changing — so it is handed a replacement
-  // rather than being thrown back to the login screen for using the form
-  // correctly.
-  res.json({ message: "Password changed.", token: generateToken(user) });
 });
 
 // ── Account settings ─────────────────────────────────────────────────
@@ -453,7 +551,7 @@ export const updateMe = asyncHandler(async (req, res) => {
       }
       user.preferences.interests = cleaned;
     }
-    for (const key of ["notify_departure", "notify_weather", "notify_budget"]) {
+    for (const key of ["notify_departure", "notify_weather", "notify_budget", "notify_visa"]) {
       if (has(prefs, key)) user.preferences[key] = Boolean(prefs[key]);
     }
     if (has(prefs, "theme")) {
@@ -467,4 +565,55 @@ export const updateMe = asyncHandler(async (req, res) => {
 
   await user.save();
   res.json({ message: "Settings saved", user: publicUser(user) });
+});
+
+// Changing a password while logged in — the reset-by-email flow is for
+// people who can't. The current password is required so a walk-up on an
+// unlocked laptop can't lock the owner out of their own account.
+export const changePassword = asyncHandler(async (req, res) => {
+  const { current_password, new_password } = req.body || {};
+  if (!current_password || !new_password) {
+    return res.status(400).json({ message: "Current and new password are both required" });
+  }
+  if (String(new_password).length < MIN_PASSWORD_LENGTH) {
+    return res.status(400).json({ message: `New password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+
+  const user = await User.findById(req.user._id).select("+password_hash");
+  if (!user) return res.status(404).json({ message: "Account not found" });
+
+  // A Google-only account has no current password to check. Setting a first
+  // one goes through the emailed code instead, which proves the person owns
+  // the mailbox rather than just a browser that happens to be signed in.
+  if (!user.password_hash) {
+    return res.status(400).json({
+      message:
+        'This account signs in with Google and has no password yet. To add one, log out and use "Forgot password" with your email.',
+      code: "no_password",
+    });
+  }
+
+  const match = await bcrypt.compare(current_password, user.password_hash);
+  if (!match) return res.status(401).json({ message: "That isn't your current password" });
+
+  if (await bcrypt.compare(new_password, user.password_hash)) {
+    return res.status(400).json({ message: "The new password is the same as the current one" });
+  }
+
+  user.password_hash = await bcrypt.hash(new_password, 10);
+  // Same as the reset flow: every other session on this account ends here.
+  user.token_version = (user.token_version || 0) + 1;
+  await user.save();
+
+  // Any outstanding reset code is void — the password it was issued for is
+  // gone.
+  await PasswordReset.updateMany(
+    { user_id: user._id, consumed_at: null },
+    { $set: { expires_at: new Date() } }
+  );
+
+  // Including the session doing the changing — so it is handed a replacement
+  // rather than being thrown back to the login screen for using the form
+  // correctly.
+  res.json({ message: "Password changed.", token: generateToken(user) });
 });

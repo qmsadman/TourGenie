@@ -11,14 +11,11 @@
 // row count, because an export of personal data is itself an admin action.
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
 import AuditLog from "../models/AuditLog.js";
 import Report from "../models/Report.js";
 import { recordAudit } from "../services/auditLog.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const HotelBooking = laterModel("HotelBooking");
 
 // Email addresses are opt-in, never the default. An export is the easiest way
 // to walk personal data out of a system by accident.

@@ -12,16 +12,13 @@
 // blocks the response it was triggered from.
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
+import Booking from "../models/Booking.js";
 import Expense from "../models/Expense.js";
 import Document from "../models/Document.js";
 import ChatSession from "../models/ChatSession.js";
 import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
 import AnalyticsSnapshot from "../models/AnalyticsSnapshot.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
 
 const ROLL_COOLDOWN_MS = 5 * 60_000;
 let lastRoll = 0;

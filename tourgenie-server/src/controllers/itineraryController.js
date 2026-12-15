@@ -1,9 +1,9 @@
 import mongoose from "mongoose";
 import ItineraryItem from "../models/ItineraryItem.js";
 import Attraction from "../models/Attraction.js";
-import Hotel from "../models/Hotel.js";
 import Destination from "../models/Destination.js";
 import TransportOption from "../models/TransportOption.js";
+import Hotel from "../models/Hotel.js";
 import { generateItineraryWithAI } from "../services/aiPlanner.js";
 import { searchFlights as searchTravelpayouts } from "../services/travelpayoutsFlights.js";
 import { benchmarkFor, roomsFor } from "../services/budgetEstimator.js";
@@ -292,29 +292,26 @@ function staySegments(items, trip) {
     .filter((segment) => segment.nights > 0);
 }
 
-/**
- * The hotel the traveller picked for each city, by lower-cased city name.
- *
- * A single-city trip has one pick for the whole stay (trip.hotel_id); a
- * multi-city trip has one per city (trip.hotel_selections). Picks are made on
- * the Hotels page.
- */
+/** The hotel the traveller picked for each city, by lower-cased city name. */
 async function hotelsByCity(trip) {
   const byCity = new Map();
-  const idOf = (ref) => ref?._id || ref;
 
-  if (trip.multi_city && trip.hotel_selections?.length) {
-    const ids = trip.hotel_selections.map((s) => idOf(s.hotel_id)).filter(Boolean);
-    const hotels = await Hotel.find({ _id: { $in: ids } }).lean();
-    const byId = new Map(hotels.map((h) => [String(h._id), h]));
-    for (const selection of trip.hotel_selections) {
-      const hotel = byId.get(String(idOf(selection.hotel_id)));
-      if (hotel && selection.city) byCity.set(selection.city.toLowerCase(), hotel);
+  if (trip.multi_city) {
+    const ids = (trip.hotel_selections || []).map((s) => s.hotel_id?._id || s.hotel_id).filter(Boolean);
+    if (!ids.length) return byCity;
+    const found = await Hotel.find({ _id: { $in: ids } }).lean();
+    const byId = new Map(found.map((h) => [String(h._id), h]));
+    for (const selection of trip.hotel_selections || []) {
+      const hotel = byId.get(String(selection.hotel_id?._id || selection.hotel_id));
+      if (hotel) byCity.set(String(selection.city).toLowerCase(), hotel);
     }
-  } else if (trip.hotel_id && trip.destination) {
-    const hotel = trip.hotel_id.name ? trip.hotel_id : await Hotel.findById(trip.hotel_id).lean();
-    if (hotel) byCity.set(trip.destination.toLowerCase(), hotel);
+    return byCity;
   }
+
+  const id = trip.hotel_id?._id || trip.hotel_id;
+  if (!id) return byCity;
+  const hotel = await Hotel.findById(id).lean();
+  if (hotel) byCity.set(String(trip.destination).toLowerCase(), hotel);
   return byCity;
 }
 
@@ -350,7 +347,6 @@ export async function attachHotelStays(items, trip) {
       location: hotel.name,
       city: segment.city,
       category: "checkin",
-      hotel_id: hotel._id,
       est_cost: 0,
       notes: [hotel.address, `BDT ${money(rate)} per night, ${roomsLabel}`].filter(Boolean).join(" · "),
     });
@@ -362,7 +358,6 @@ export async function attachHotelStays(items, trip) {
       location: hotel.name,
       city: segment.city,
       category: "checkout",
-      hotel_id: hotel._id,
       est_cost: Math.round(rate * segment.nights * rooms),
       notes: `${nightsLabel} x ${roomsLabel} at BDT ${money(rate)} per night`,
     });

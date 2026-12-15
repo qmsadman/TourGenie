@@ -8,6 +8,8 @@ import mongoose from "mongoose";
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
 import ItineraryItem from "../models/ItineraryItem.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
 import Expense from "../models/Expense.js";
 import Document from "../models/Document.js";
 import CommunityPost from "../models/CommunityPost.js";
@@ -16,11 +18,8 @@ import AuditLog from "../models/AuditLog.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { parseListQuery, paginate } from "../utils/adminList.js";
 import { recordAudit } from "../services/auditLog.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const HotelBooking = laterModel("HotelBooking");
+import { releaseBooking } from "../services/bookingCancellation.js";
+import { getVirtualExpenses } from "./expenseController.js";
 
 const isObjectId = (value) => mongoose.Types.ObjectId.isValid(String(value));
 
@@ -83,10 +82,19 @@ export const getTripDetail = asyncHandler(async (req, res) => {
     HotelBooking.find({ trip_id: trip._id }).sort({ created_at: -1 }).lean(),
   ]);
 
-  // The plan's own cost estimate, as the Plan a trip form worked it out, and
-  // what the traveller has logged against it so far.
+  // The estimated side of the budget, assembled exactly the way the
+  // traveller's own Budget page assembles it.
+  let estimated = [];
+  try {
+    estimated = await getVirtualExpenses(await Trip.findById(trip._id).populate("hotel_id").populate("hotel_selections.hotel_id"));
+  } catch (err) {
+    console.warn("[admin] could not price trip", trip._id, "-", err.message);
+  }
+
   const loggedTotal = expenses.reduce((sum, e) => sum + (e.amount_bdt ?? e.amount ?? 0), 0);
-  const estimatedTotal = trip.estimated_total || 0;
+  const estimatedTotal = estimated
+    .filter((e) => e.counts_toward_budget !== false)
+    .reduce((sum, e) => sum + e.amount, 0);
 
   // Where this plan came from. When a traveller reports a bad itinerary this
   // is the first question, and it was previously unanswerable from the admin
@@ -122,9 +130,7 @@ export const getTripDetail = asyncHandler(async (req, res) => {
       budget: trip.budget || 0,
       logged: Math.round(loggedTotal),
       estimated: Math.round(estimatedTotal),
-      // Either side alone past the budget is worth flagging; adding them would
-      // count the same spending twice once expenses are logged against the plan.
-      over_budget: Boolean(trip.budget) && Math.max(loggedTotal, estimatedTotal) > trip.budget,
+      over_budget: Math.round(loggedTotal + estimatedTotal) > (trip.budget || 0),
     },
     provenance,
   });
@@ -170,9 +176,6 @@ export const cancelBookingForTraveller = asyncHandler(async (req, res) => {
     return res.status(409).json({ message: "That booking is already cancelled" });
   }
 
-  // Loaded here, not at the top: bookings are a later week's feature, and a
-  // booking can only be found once that feature (and this service) exists.
-  const { releaseBooking } = await import("../services/bookingCancellation.js");
   const released = await releaseBooking(booking);
 
   await recordAudit(req, {

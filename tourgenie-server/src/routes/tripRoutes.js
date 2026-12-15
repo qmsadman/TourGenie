@@ -16,6 +16,7 @@ import {
   revokeTripShare,
   acceptTripShare,
 } from "../controllers/tripShareController.js";
+import { getTripVisa, updateTripVisaProgress } from "../controllers/visaController.js";
 import { protect } from "../middleware/auth.js";
 import { tripConfirmLimiter } from "../middleware/rateLimit.js";
 
@@ -38,6 +39,9 @@ router.delete("/:id/shares/:shareId", revokeTripShare);
 // FR-07 x FR-12 — the cities this trip covers, so Hotels and Attractions
 // stop listing the whole country.
 router.get("/:id/cities", getTripCities);
+// FR-25 — per-trip visa guide and step completion checklist.
+router.get("/:id/visa", getTripVisa);
+router.patch("/:id/visa-progress", updateTripVisaProgress);
 router.get("/:id", getTripById);
 router.patch("/:id", updateTrip);
 router.delete("/:id", deleteTrip);

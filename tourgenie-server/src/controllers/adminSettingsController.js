@@ -6,14 +6,11 @@
 // mistranslated button meant editing a seed file and re-running the seed —
 // which on a shared database also rewrites everything else.
 import AppSetting from "../models/AppSetting.js";
+import NotificationTemplate from "../models/NotificationTemplate.js";
+import Translation from "../models/Translation.js";
+import Notification from "../models/Notification.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { recordAudit, diffFields } from "../services/auditLog.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const NotificationTemplate = laterModel("NotificationTemplate");
-const Translation = laterModel("Translation");
-const Notification = laterModel("Notification");
 
 // ── app settings ─────────────────────────────────────────────────────
 
@@ -160,7 +157,7 @@ export const listNotificationTemplates = asyncHandler(async (req, res) => {
       "{{date}}", "{{temp}}", "{{condition}}", "{{amount}}", "{{percent}}", "{{document_type}}",
       "{{reference}}", "{{content_kind}}", "{{excerpt}}",
     ],
-    events: NotificationTemplate.schema?.path("trigger.event")?.enumValues || [],
+    events: NotificationTemplate.schema.path("trigger.event").enumValues,
   });
 });
 

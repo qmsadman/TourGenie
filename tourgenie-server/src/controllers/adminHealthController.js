@@ -9,9 +9,15 @@
 import mongoose from "mongoose";
 import AnalyticsSnapshot from "../models/AnalyticsSnapshot.js";
 import AppSetting from "../models/AppSetting.js";
+import VisaGuide from "../models/VisaGuide.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { getProviderStatuses } from "../services/providerStatus.js";
 import { isMailConfigured } from "../services/mailer.js";
+import {
+  runWeeklyVisaLinkChecks,
+  isNeedsRecheck,
+  daysSinceVerified,
+} from "../services/visaLinkPolicy.js";
 
 // The reference collections the app cannot answer from if they are empty.
 // This is npm run db:verify's question — "can the database answer this
@@ -32,6 +38,7 @@ const REQUIRED_COLLECTIONS = [
   ["translations", "Language switcher (FR-17)"],
   ["exchangerates", "Currency conversion"],
   ["appsettings", "Runtime limits"],
+  ["visaguides", "Visa guidance (FR-25)"],
   ["analyticssnapshots", "Admin trends (FR-24)"],
 ];
 
@@ -60,11 +67,36 @@ export const getSystemHealth = asyncHandler(async (req, res) => {
     );
   }
 
-  const [seedMarkers, latestSnapshot] = await Promise.all([
+  // FR-25.12 — Keep weekly visa link checks fresh without blocking health indefinitely.
+  await Promise.race([
+    runWeeklyVisaLinkChecks({ force: false }).catch(() => null),
+    new Promise((resolve) => setTimeout(resolve, 2500)),
+  ]);
+
+  const [seedMarkers, latestSnapshot, publishedVisaGuides] = await Promise.all([
     AppSetting.find({ key: { $in: ["seed.last_run", "seed.version"] } }).lean(),
     AnalyticsSnapshot.findOne({ period: "day" }).sort({ date: -1 }).select("period_key computed_at").lean(),
+    VisaGuide.find({ deleted_at: null, is_published: true, is_active: true })
+      .select("destination_country_code destination_country_name nationality_code nationality_name official_url last_verified_at link_check")
+      .sort({ destination_country_name: 1, nationality_name: 1 })
+      .lean(),
   ]);
   const marker = Object.fromEntries(seedMarkers.map((s) => [s.key, s.value]));
+
+  const visaEntries = publishedVisaGuides.map((g) => ({
+    id: g._id,
+    destination_country_code: g.destination_country_code,
+    destination_country_name: g.destination_country_name,
+    nationality_code: g.nationality_code,
+    nationality_name: g.nationality_name,
+    official_url: g.official_url,
+    last_verified_at: g.last_verified_at,
+    needs_recheck: isNeedsRecheck(g),
+    days_since_verified: daysSinceVerified(g),
+    link_check: g.link_check || null,
+  }));
+  const brokenVisaLinks = visaEntries.filter((g) => g.link_check?.ok === false);
+  const staleVisaGuides = visaEntries.filter((g) => g.needs_recheck);
 
   res.json({
     database: {
@@ -99,6 +131,14 @@ export const getSystemHealth = asyncHandler(async (req, res) => {
       latest_snapshot: latestSnapshot
         ? { period_key: latestSnapshot.period_key, computed_at: latestSnapshot.computed_at }
         : null,
+    },
+
+    visa_links: {
+      total_published: visaEntries.length,
+      checked_count: visaEntries.filter((g) => Boolean(g.link_check?.last_checked_at)).length,
+      broken_count: brokenVisaLinks.length,
+      stale_verification_count: staleVisaGuides.length,
+      entries: visaEntries,
     },
 
     server: {

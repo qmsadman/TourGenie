@@ -176,6 +176,19 @@ export default function TripPrint() {
             {trip.carbon?.total_kg > 0 && (
               <Row label="Carbon" value={`${trip.carbon.total_kg} kg CO₂ (${trip.carbon.per_person_kg} kg per person)`} />
             )}
+            {(trip.country_code || trip.destination_id?.country_code) &&
+              (trip.country_code || trip.destination_id?.country_code) !== "BD" && (
+                <Row
+                  label="Visa status"
+                  value={`${
+                    {
+                      done: "Done",
+                      in_progress: "In progress",
+                      not_started: "Not started",
+                    }[trip.visa_progress?.status] || "Not started"
+                  } (confirm requirements on official government portal)`}
+                />
+              )}
           </dl>
         </section>
 

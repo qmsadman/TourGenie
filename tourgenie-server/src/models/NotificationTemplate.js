@@ -35,6 +35,8 @@ const notificationTemplateSchema = new mongoose.Schema(
           "content_held",
           "itinerary_generated",
           "trip_completed",
+          // FR-25.10 — 30-day departure reminder while visa steps are not done.
+          "visa_reminder",
         ],
         required: true,
       },

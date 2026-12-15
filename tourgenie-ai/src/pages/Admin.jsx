@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Activity as ActivityIcon,
   SlidersHorizontal,
+  FileCheck2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Button } from "../components/ui";
@@ -34,6 +35,7 @@ import Activity from "./admin/Activity";
 import Trips from "./admin/Trips";
 import Bookings from "./admin/Bookings";
 import Catalogue from "./admin/Catalogue";
+import VisaGuides from "./admin/VisaGuides";
 import GlobalSearch from "../components/admin/GlobalSearch";
 import UserDetail from "../components/admin/UserDetail";
 import TripDetail from "../components/admin/TripDetail";
@@ -49,6 +51,7 @@ const tabs = [
   { key: "trips", label: "Trips", icon: CalendarRange, component: Trips, roles: STAFF },
   { key: "bookings", label: "Bookings", icon: Ticket, component: Bookings, roles: STAFF },
   { key: "catalogue", label: "Catalogue", icon: Library, component: Catalogue, roles: ADMIN },
+  { key: "visa", label: "Visa guides", icon: FileCheck2, component: VisaGuides, roles: ADMIN },
   { key: "attractions", label: "Attractions", icon: MapPinned, component: Attractions, roles: ADMIN },
   { key: "hotels", label: "Hotels", icon: Building2, component: Hotels, roles: ADMIN },
   { key: "transport", label: "Transport", icon: Bus, component: Transport, roles: ADMIN },

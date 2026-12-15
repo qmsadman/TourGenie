@@ -8,14 +8,15 @@ import {
 } from "../controllers/expenseController.js";
 import { protect } from "../middleware/auth.js";
 
-// Mounted at /api/trips, beside tripRoutes. protect is applied per route so
-// this router never answers for a path it doesn't own.
 const router = Router();
 
-router.get("/:tripId/budget", protect, getBudgetSummary);
-router.get("/:tripId/expenses", protect, getExpenses);
-router.post("/:tripId/expenses", protect, addExpense);
-router.patch("/:tripId/expenses/:expenseId", protect, updateExpense);
-router.delete("/:tripId/expenses/:expenseId", protect, deleteExpense);
+// See itineraryRoutes.js for why protect is applied per-route here rather
+// than via router.use — this router is also mounted at the bare "/api"
+// prefix in server.js.
+router.get("/trips/:tripId/budget", protect, getBudgetSummary);
+router.get("/trips/:tripId/expenses", protect, getExpenses);
+router.post("/trips/:tripId/expenses", protect, addExpense);
+router.patch("/trips/:tripId/expenses/:expenseId", protect, updateExpense);
+router.delete("/trips/:tripId/expenses/:expenseId", protect, deleteExpense);
 
 export default router;

@@ -14,18 +14,15 @@ import mongoose from "mongoose";
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
 import ItineraryItem from "../models/ItineraryItem.js";
+import Booking from "../models/Booking.js";
+import HotelBooking from "../models/HotelBooking.js";
 import Expense from "../models/Expense.js";
 import Document from "../models/Document.js";
 import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
+import Notification from "../models/Notification.js";
 import ChatSession from "../models/ChatSession.js";
 import PackingList from "../models/PackingList.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const HotelBooking = laterModel("HotelBooking");
-const Notification = laterModel("Notification");
 
 const fix = process.argv.includes("--fix");
 

@@ -3,10 +3,9 @@ import { getQuickActions, getSession, sendMessage } from "../controllers/chatCon
 import { protect } from "../middleware/auth.js";
 
 const router = Router();
-router.use(protect);
 
-router.get("/quick-actions", getQuickActions);
-router.get("/session", getSession);
-router.post("/messages", sendMessage);
+router.get("/quick-actions", protect, getQuickActions);
+router.get("/session", protect, getSession);
+router.post("/messages", protect, sendMessage);
 
 export default router;

@@ -1,22 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  Search, X, Landmark, Building2, CalendarRange, TriangleAlert, Wallet,
-  Waves, Mountain, Trees, Plane, ChevronDown, Scale, Check, Loader2, ArrowLeft, Navigation,
+  Search, Scale, X, Check, Loader2, ArrowLeft, Navigation, Clock, Wallet, Leaf,
+  Landmark, Building2, CalendarRange, Plane, Train, Ship, Bus, Car, TriangleAlert, Star,
+  Waves, Mountain, Trees, FileCheck2, ArrowRight,
 } from "lucide-react";
-import AppShell from "../components/AppShell";
-import BestTimeStrip from "../components/BestTimeStrip";
-import DestinationCompare from "../components/DestinationCompare";
 import PlaceImage from "../components/ui/PlaceImage";
-import { destinationsApi, tripsApi } from "../lib/api";
+import AppShell from "../components/AppShell";
+import Navbar from "../components/Navbar";
+import Footer from "../components/Footer";
+import { CardSkeleton } from "../components/Skeleton";
+import BestTimeStrip from "../components/BestTimeStrip";
+import { destinationsApi, tripsApi, visaApi } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { useCurrentTrip } from "../context/TripContext";
+import { useLanguage } from "../context/LanguageContext";
 
-// Browse the destination catalogue: search by name, alias, tag or country,
-// and narrow by country or kind of place. Then put up to four side by side to
-// answer the question a Plan Trip form can't: "which of these, and when?"
+// Explore the catalogue, then put up to four destinations side by side.
+//
+// The comparison answers the question people actually have before they can
+// fill in a Plan Trip form — "which of these should I go to, and when" —
+// which is a question the planner itself cannot help with.
 
 const MAX_COMPARE = 4;
 
-// The glyph a card shows in place of a photograph.
+const MODE_ICON = { flight: Plane, train: Train, launch: Ship, bus: Bus, driving: Car };
+
+// The glyph the card falls back to when a destination has no photograph.
 // Paired with TYPE_TONE below so the two never disagree about what a type is.
 const TYPE_ICON = {
   beach: Waves,
@@ -40,48 +50,50 @@ const TYPE_TONE = {
   metro: "bg-sand/60 text-ink-800",
 };
 
-const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-function bestMonthsLabel(destination) {
-  if (destination.peak_season) return destination.peak_season;
-  const months = destination.best_months || [];
-  if (months.length === 0) return null;
-  if (months.length === 12) return "Year-round";
-  return months.map((m) => MONTH_ABBR[m - 1]).join(", ");
+function formatDuration(minutes) {
+  if (!minutes && minutes !== 0) return "—";
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
-function CardPlaceholder() {
+// A row that renders across all columns, so the eye can scan one attribute
+// at a time rather than reading four cards top to bottom.
+function CompareRow({ label, icon: Icon, children }) {
   return (
-    <div className="p-4 bg-surface rounded-2xl border border-sand animate-pulse">
-      <div className="h-24 -mx-4 -mt-4 mb-3 bg-sand/50" />
-      <div className="h-4 w-2/3 bg-sand/60 rounded" />
-      <div className="h-3 w-1/3 bg-sand/50 rounded mt-2" />
-      <div className="h-3 w-full bg-sand/40 rounded mt-4" />
-      <div className="h-3 w-5/6 bg-sand/40 rounded mt-1.5" />
+    <div className="border-t border-sand pt-3 mt-3 first:border-0 first:pt-0 first:mt-0">
+      <p className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-ink-500 mb-1.5">
+        {Icon && <Icon className="w-3 h-3" />}
+        {label}
+      </p>
+      {children}
     </div>
   );
 }
 
-export default function Destinations() {
+function DestinationsBody() {
+  const { user } = useAuth();
   const { currentTripId } = useCurrentTrip();
+  const { t } = useLanguage();
+  const userNationality = (user?.country_code || "BD").toUpperCase();
+
   const [destinations, setDestinations] = useState([]);
   const [countries, setCountries] = useState([]);
+  const [visaByCountry, setVisaByCountry] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState("");
-  const [type, setType] = useState("");
-  // The one card whose month-by-month climate is open. Fetched on demand, so
-  // the page doesn't ask for 25 climate tables up front.
-  const [climateFor, setClimateFor] = useState(null);
-
   const [selected, setSelected] = useState([]);
+
   const [origin, setOrigin] = useState("Dhaka");
   const [comparison, setComparison] = useState(null);
   const [comparing, setComparing] = useState(false);
 
   useEffect(() => {
+    setLoading(true);
     destinationsApi
       .list({ limit: 200 })
       .then((res) => {
@@ -92,8 +104,24 @@ export default function Destinations() {
       .finally(() => setLoading(false));
   }, []);
 
-  // The "getting there" column starts from the open trip's origin, since that
-  // is the journey the traveller is actually costing.
+  useEffect(() => {
+    visaApi
+      .guides({ nationality: userNationality })
+      .then((res) => {
+        const map = {};
+        for (const g of res?.guides || []) {
+          // Exact nationality match overrides "*" fallback.
+          if (!map[g.destination_country_code] || g.nationality_code === userNationality) {
+            map[g.destination_country_code] = g;
+          }
+        }
+        setVisaByCountry(map);
+      })
+      .catch(() => {});
+  }, [userNationality]);
+
+  // Default the "getting there" origin to the trip the traveller has open,
+  // since that is the journey they are actually costing.
   useEffect(() => {
     if (!currentTripId) return;
     tripsApi
@@ -101,6 +129,20 @@ export default function Destinations() {
       .then(({ trip }) => trip?.origin && setOrigin(trip.origin))
       .catch(() => {});
   }, [currentTripId]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return destinations.filter((d) => {
+      if (country && d.country_code !== country) return false;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.summary?.toLowerCase().includes(q) ||
+        d.tags?.some((tag) => tag.includes(q)) ||
+        d.country?.toLowerCase().includes(q)
+      );
+    });
+  }, [destinations, query, country]);
 
   function toggle(slug) {
     setComparison(null);
@@ -113,56 +155,23 @@ export default function Destinations() {
     );
   }
 
-  function runComparison(slugs = selected) {
-    if (slugs.length < 2) return;
+  function runComparison() {
+    if (selected.length < 2) return;
     setComparing(true);
     setError("");
     destinationsApi
-      .compare(slugs, origin)
+      .compare(selected, origin)
       .then(setComparison)
       .catch((err) => setError(err.message))
       .finally(() => setComparing(false));
-  }
-
-  function removeFromComparison(slug) {
-    const next = selected.filter((s) => s !== slug);
-    setSelected(next);
-    if (next.length >= 2) runComparison(next);
-    else setComparison(null);
   }
 
   const selectedNames = selected
     .map((slug) => destinations.find((d) => d.slug === slug)?.name)
     .filter(Boolean);
 
-  const types = useMemo(
-    () => [...new Set(destinations.map((d) => d.type))].sort(),
-    [destinations]
-  );
-
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return destinations.filter((d) => {
-      if (country && d.country_code !== country) return false;
-      if (type && d.type !== type) return false;
-      if (!q) return true;
-      return (
-        d.name.toLowerCase().includes(q) ||
-        d.aliases?.some((alias) => alias.toLowerCase().includes(q)) ||
-        d.summary?.toLowerCase().includes(q) ||
-        d.tags?.some((tag) => tag.includes(q)) ||
-        d.country?.toLowerCase().includes(q)
-      );
-    });
-  }, [destinations, query, country, type]);
-
-  const filtered = query || country || type;
-
   return (
-    <AppShell
-      title="Explore & compare"
-      subtitle="Every place TourGenie can plan a trip to. Pick up to four to compare cost, climate and the journey there."
-    >
+    <>
       {error && (
         <div className="max-w-lg flex items-start gap-3 p-4 mb-6 bg-sunset-light border border-sunset/30 rounded-xl">
           <TriangleAlert className="w-5 h-5 text-sunset-dark shrink-0 mt-0.5" />
@@ -177,199 +186,364 @@ export default function Destinations() {
               onClick={() => setComparison(null)}
               className="flex items-center gap-1.5 px-3 py-2 bg-surface border border-sand rounded-xl text-sm font-medium text-ink-900/70 hover:border-teal/40"
             >
-              <ArrowLeft className="w-4 h-4" /> Back to browse
+              <ArrowLeft className="w-4 h-4" /> {t("destination.back", "Back to browse")}
             </button>
             <label className="flex items-center gap-2 px-3 py-2 bg-surface border border-sand rounded-xl text-sm">
               <Navigation className="w-4 h-4 text-teal-dark shrink-0" />
-              <span className="text-ink-500 text-sm">Travelling from</span>
+              <span className="text-ink-500 text-sm">{t("destination.travelling_from", "Travelling from")}</span>
               <input
                 value={origin}
                 onChange={(e) => setOrigin(e.target.value)}
-                onBlur={() => runComparison()}
+                onBlur={runComparison}
                 onKeyDown={(e) => e.key === "Enter" && runComparison()}
-                aria-label="Travelling from"
                 className="w-28 bg-transparent font-medium text-ink-900 focus:outline-none"
               />
             </label>
             {comparing && <Loader2 className="w-4 h-4 animate-spin text-teal-dark" />}
           </div>
-          <DestinationCompare comparison={comparison} onRemove={removeFromComparison} />
+
+          <div className="overflow-x-auto -mx-6 md:-mx-10 px-6 md:px-10 pb-4">
+            <div
+              className="grid gap-4 min-w-max"
+              style={{ gridTemplateColumns: `repeat(${comparison.columns.length}, minmax(280px, 340px))` }}
+            >
+              {comparison.columns.map((col) => {
+                const d = col.destination;
+                const JourneyIcon = MODE_ICON[col.journey?.mode] || Navigation;
+                return (
+                  <article key={d.slug} className="p-4 card shadow-soft">
+                    <header className="mb-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <h2 className="font-display text-lg text-ink-900 leading-tight">{d.name}</h2>
+                        <button
+                          onClick={() => {
+                            const next = selected.filter((s) => s !== d.slug);
+                            setSelected(next);
+                            setComparison(null);
+                          }}
+                          className="w-6 h-6 rounded-lg flex items-center justify-center text-ink-900/30 hover:text-sunset-dark hover:bg-sunset/10 shrink-0"
+                          aria-label={`Remove ${d.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-sm text-ink-500">{d.country}{d.division ? ` · ${d.division}` : ""}</p>
+                      <span className={`inline-block mt-1.5 px-2 py-0.5 rounded-full text-3xs font-semibold ${TYPE_TONE[d.type] || "bg-sand/60 text-ink-800"}`}>
+                        {d.type}
+                      </span>
+                    </header>
+
+                    <CompareRow label={t("destination.best_time", "Best time to visit")} icon={CalendarRange}>
+                      <BestTimeStrip months={col.months} summary={col.climate_summary} compact />
+                    </CompareRow>
+
+                    <CompareRow label={t("destination.getting_there", "Getting there")} icon={JourneyIcon}>
+                      {col.journey ? (
+                        <div className="text-sm text-ink-900/70 space-y-1">
+                          <p className="flex flex-wrap gap-x-3">
+                            <span className="flex items-center gap-1"><Navigation className="w-3 h-3" />{col.journey.distance_km} km</span>
+                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{formatDuration(col.journey.duration_min)}</span>
+                          </p>
+                          <p className="flex flex-wrap gap-x-3">
+                            {col.journey.est_fare_bdt > 0 && (
+                              <span className="flex items-center gap-1"><Wallet className="w-3 h-3" />৳{col.journey.est_fare_bdt.toLocaleString()}</span>
+                            )}
+                            {col.journey.carbon_kg > 0 && (
+                              <span className="flex items-center gap-1"><Leaf className="w-3 h-3" />{col.journey.carbon_kg} kg CO₂</span>
+                            )}
+                          </p>
+                          <p className="text-2xs text-ink-500">
+                            by {col.journey.mode}
+                            {!col.journey.direct && col.journey.via.length > 0 && ` · via ${col.journey.via.join(", ")}`}
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-sm text-ink-500">
+                          No route recorded from {comparison.origin || "your origin"}.
+                        </p>
+                      )}
+                    </CompareRow>
+
+                    <CompareRow label={t("destination.daily_cost", "Cost per person per day")} icon={Wallet}>
+                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                        {["budget", "mid", "luxury"].map((tier) => (
+                          <div key={tier} className="p-2 rounded-lg bg-paper border border-sand">
+                            <p className="text-3xs uppercase tracking-wide text-ink-500">{tier}</p>
+                            <p className="text-sm font-semibold text-ink-900 mt-0.5">
+                              {col.cost[tier] ? `৳${col.cost[tier].per_day.toLocaleString()}` : "—"}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                      {col.cost.mid?.notes && (
+                        <p className="mt-1.5 text-2xs text-ink-500 leading-snug">{col.cost.mid.notes}</p>
+                      )}
+                    </CompareRow>
+
+                    <CompareRow label={t("destination.what_to_do", "What there is to do")} icon={Landmark}>
+                      <p className="text-sm text-ink-900/70">
+                        <span className="font-semibold text-ink-900">{col.attractions.count}</span> attractions
+                        {col.attractions.free_count > 0 && (
+                          <span className="text-ink-500"> · {col.attractions.free_count} free</span>
+                        )}
+                      </p>
+                      {col.attractions.top.length > 0 && (
+                        <ul className="mt-1.5 space-y-0.5">
+                          {col.attractions.top.map((a) => (
+                            <li key={a.name} className="text-2xs text-ink-600 truncate">· {a.name}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </CompareRow>
+
+                    <CompareRow label={t("destination.staying", "Where to stay")} icon={Building2}>
+                      {col.hotels.count > 0 ? (
+                        <p className="text-sm text-ink-900/70">
+                          <span className="font-semibold text-ink-900">{col.hotels.count}</span> hotels ·
+                          ৳{col.hotels.min_price?.toLocaleString()}–৳{col.hotels.max_price?.toLocaleString()}
+                          {col.hotels.avg_rating > 0 && (
+                            <span className="inline-flex items-center gap-0.5 ml-1.5 text-ink-500">
+                              <Star className="w-3 h-3 fill-gold text-gold" />
+                              {col.hotels.avg_rating.toFixed(1)}
+                            </span>
+                          )}
+                        </p>
+                      ) : (
+                        <p className="text-sm text-ink-500">No hotels recorded yet.</p>
+                      )}
+                    </CompareRow>
+
+                    <CompareRow label={t("destination.suggested_length", "Suggested length")} icon={CalendarRange}>
+                      <p className="text-sm text-ink-900/70">
+                        <span className="font-semibold text-ink-900">{d.recommended_days}</span> days
+                      </p>
+                      {d.summary && (
+                        <p className="mt-1.5 text-2xs text-ink-600 leading-relaxed">{d.summary}</p>
+                      )}
+                    </CompareRow>
+
+                    <CompareRow label="Visa guidance" icon={FileCheck2}>
+                      {d.country_code === userNationality ? (
+                        <p className="text-sm font-medium text-teal-dark">No visa needed</p>
+                      ) : (
+                        <div className="space-y-1">
+                          <p className="text-sm text-ink-900/80">
+                            {visaByCountry[d.country_code]?.visa_required === "e_visa"
+                              ? "e-Visa required"
+                              : visaByCountry[d.country_code]?.visa_required === "on_arrival"
+                                ? "Visa on arrival / online"
+                                : visaByCountry[d.country_code]?.visa_required === "yes"
+                                  ? "Visa required"
+                                  : "Check visa rules"}
+                            {visaByCountry[d.country_code]?.processing_time && (
+                              <span className="text-ink-500"> · {visaByCountry[d.country_code].processing_time}</span>
+                            )}
+                          </p>
+                          <Link
+                            to={`/visa?destination=${encodeURIComponent(d.country_code)}&nationality=${encodeURIComponent(userNationality)}`}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-dark hover:text-teal"
+                          >
+                            Open Visa Guide <ArrowRight className="w-3 h-3" />
+                          </Link>
+                        </div>
+                      )}
+                    </CompareRow>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
         </>
       ) : (
-      <>
-      {/* Filters */}
-      <div className="flex flex-wrap gap-3 mb-6">
-        <label className="flex items-center gap-2 px-3 py-2 bg-surface border border-sand rounded-xl flex-1 min-w-[200px] max-w-sm">
-          <Search className="w-4 h-4 text-ink-500 shrink-0" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search destinations…"
-            aria-label="Search destinations"
-            className="flex-1 min-w-0 bg-transparent text-sm text-ink-900 placeholder:text-ink-500 focus:outline-none"
-          />
-          {query && (
-            <button onClick={() => setQuery("")} className="text-ink-900/30 hover:text-ink-600" aria-label="Clear search">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </label>
-        <select
-          value={country}
-          onChange={(e) => setCountry(e.target.value)}
-          aria-label="Country"
-          className="px-3 py-2 bg-surface border border-sand rounded-xl text-sm text-ink-900 focus:outline-none cursor-pointer"
-        >
-          <option value="">All countries</option>
-          {countries.map((c) => (
-            <option key={c.code} value={c.code}>
-              {c.name} ({c.destinations})
-            </option>
-          ))}
-        </select>
-        <select
-          value={type}
-          onChange={(e) => setType(e.target.value)}
-          aria-label="Kind of place"
-          className="px-3 py-2 bg-surface border border-sand rounded-xl text-sm text-ink-900 focus:outline-none cursor-pointer capitalize"
-        >
-          <option value="">All kinds</option>
-          {types.map((t) => (
-            <option key={t} value={t}>{t}</option>
-          ))}
-        </select>
-      </div>
-
-      {!loading && !error && (
-        <p className="text-sm text-ink-500 mb-4">
-          {filtered
-            ? `${visible.length} of ${destinations.length} destinations`
-            : `${destinations.length} destinations`}
-        </p>
-      )}
-
-      {loading ? (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {Array.from({ length: 6 }).map((_, i) => <CardPlaceholder key={i} />)}
-        </div>
-      ) : visible.length === 0 ? (
-        <p className="text-sm text-ink-500">No destinations match those filters.</p>
-      ) : (
-        <div className={`grid sm:grid-cols-2 lg:grid-cols-3 gap-4 ${selected.length > 0 ? "pb-24" : "pb-12"}`}>
-          {visible.map((d) => {
-            const Icon = TYPE_ICON[d.type] || Landmark;
-            const season = bestMonthsLabel(d);
-            const isSelected = selected.includes(d.slug);
-            const atLimit = !isSelected && selected.length >= MAX_COMPARE;
-            return (
-              <article
-                key={d.slug}
-                className="group p-4 bg-surface rounded-2xl border border-sand overflow-hidden transition hover:shadow-soft"
-              >
-                <div className="-mx-4 -mt-4 mb-3">
-                  <PlaceImage src={d.hero_image} alt={d.name} icon={Icon} ratio="21/9" />
-                </div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="font-display text-base text-ink-900 leading-tight truncate">{d.name}</h2>
-                    <p className="text-sm text-ink-500 truncate">
-                      {d.country}{d.division ? ` · ${d.division}` : ""}
-                    </p>
-                  </div>
-                  <span className={`px-2 py-0.5 rounded-full text-3xs font-semibold shrink-0 ${TYPE_TONE[d.type] || "bg-sand/60 text-ink-800"}`}>
-                    {d.type}
-                  </span>
-                </div>
-
-                {d.summary && (
-                  <p className="mt-2 text-sm text-ink-600 leading-relaxed line-clamp-3">{d.summary}</p>
-                )}
-
-                <div className="flex flex-wrap gap-x-3 gap-y-1 mt-3 text-2xs text-ink-600">
-                  {d.avg_daily_cost > 0 && (
-                    <span className="flex items-center gap-1">
-                      <Wallet className="w-3 h-3" /> ৳{d.avg_daily_cost.toLocaleString()}/day
-                    </span>
-                  )}
-                  <span className="flex items-center gap-1">
-                    <CalendarRange className="w-3 h-3" /> {d.recommended_days} days
-                  </span>
-                  {d.nearest_airport && (
-                    <span className="flex items-center gap-1">
-                      <Plane className="w-3 h-3" /> {d.nearest_airport}
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setClimateFor(climateFor === d.slug ? null : d.slug)}
-                  aria-expanded={climateFor === d.slug}
-                  className="mt-2 inline-flex items-center gap-1 text-2xs text-ink-500 hover:text-teal-dark"
-                >
-                  Best time: {season || "see the months"}
-                  <ChevronDown className={`w-3 h-3 transition-transform ${climateFor === d.slug ? "rotate-180" : ""}`} />
+        <>
+          {/* Filters */}
+          <div className="flex flex-wrap gap-3 mb-6">
+            <label className="flex items-center gap-2 px-3 py-2 bg-surface border border-sand rounded-xl flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-4 h-4 text-ink-500 shrink-0" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t("destination.search", "Search destinations…")}
+                className="flex-1 min-w-0 bg-transparent text-sm text-ink-900 placeholder:text-ink-500 focus:outline-none"
+              />
+              {query && (
+                <button onClick={() => setQuery("")} className="text-ink-900/30 hover:text-ink-600">
+                  <X className="w-3.5 h-3.5" />
                 </button>
-                {climateFor === d.slug && (
-                  <div className="mt-2">
-                    <BestTimeStrip slug={d.slug} compact />
-                  </div>
-                )}
-
-                {d.tags?.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-3">
-                    {d.tags.slice(0, 4).map((tag) => (
-                      <span key={tag} className="px-2 py-0.5 rounded-full bg-paper border border-sand text-3xs text-ink-600">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                <button
-                  onClick={() => toggle(d.slug)}
-                  disabled={atLimit}
-                  aria-pressed={isSelected}
-                  className={`w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                    isSelected
-                      ? "bg-teal text-paper-fixed"
-                      : atLimit
-                        ? "bg-sand/40 text-ink-900/30 cursor-not-allowed"
-                        : "bg-paper border border-sand text-ink-900/70 hover:border-teal/40 hover:text-teal-dark"
-                  }`}
-                >
-                  {isSelected ? <Check className="w-3.5 h-3.5" /> : <Scale className="w-3.5 h-3.5" />}
-                  {isSelected ? "Selected" : atLimit ? "Limit reached" : "Compare"}
-                </button>
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {selected.length > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-sand bg-paper/95 backdrop-blur px-6 md:px-10 py-3">
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center gap-3">
-            <span className="text-sm text-ink-600">
-              <span className="font-semibold text-ink-900">{selected.length}</span> of {MAX_COMPARE} selected
-              <span className="hidden sm:inline text-ink-500"> · {selectedNames.join(", ")}</span>
-            </span>
-            <button onClick={() => setSelected([])} className="text-sm text-ink-500 hover:text-sunset-dark underline">
-              Clear
-            </button>
-            <button
-              onClick={() => runComparison()}
-              disabled={selected.length < 2 || comparing}
-              className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold bg-teal text-paper-fixed disabled:bg-sand disabled:text-ink-500 hover:bg-teal-dark transition-colors"
+              )}
+            </label>
+            <select
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              className="px-3 py-2 bg-surface border border-sand rounded-xl text-sm text-ink-900 focus:outline-none cursor-pointer"
             >
-              {comparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />}
-              {selected.length < 2 ? "Pick at least two" : "Compare"}
-            </button>
+              <option value="">{t("common.all", "All")} countries</option>
+              {countries.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name} ({c.destinations})
+                </option>
+              ))}
+            </select>
           </div>
-        </div>
+
+          {loading ? (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} media={false} />)}
+            </div>
+          ) : visible.length === 0 ? (
+            <p className="text-sm text-ink-500">{t("common.no_results", "No results found.")}</p>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 pb-24">
+              {visible.map((d) => {
+                const isSelected = selected.includes(d.slug);
+                const atLimit = !isSelected && selected.length >= MAX_COMPARE;
+                return (
+                  <article
+                    key={d.slug}
+                    className={`group p-4 bg-surface rounded-2xl border overflow-hidden transition ${
+                      isSelected ? "border-teal ring-1 ring-teal/20 shadow-soft" : "border-sand hover:shadow-soft"
+                    }`}
+                  >
+                    <PlaceImage
+                      src={d.hero_image}
+                      alt={d.name}
+                      icon={TYPE_ICON[d.type] || Landmark}
+                      ratio="21/9"
+                      className="-mx-4 -mt-4 mb-3"
+                    />
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="font-display text-base text-ink-900 leading-tight truncate">{d.name}</h2>
+                        <p className="text-sm text-ink-500 truncate">
+                          {d.country}{d.division ? ` · ${d.division}` : ""}
+                        </p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-3xs font-semibold shrink-0 ${TYPE_TONE[d.type] || "bg-sand/60 text-ink-800"}`}>
+                        {d.type}
+                      </span>
+                    </div>
+
+                    {d.summary && (
+                      <p className="mt-2 text-sm text-ink-600 leading-relaxed line-clamp-3">{d.summary}</p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-2xs text-ink-600">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1">
+                        <span className="flex items-center gap-1">
+                          <Wallet className="w-3 h-3" /> ৳{d.avg_daily_cost?.toLocaleString()}/day
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <CalendarRange className="w-3 h-3" /> {d.recommended_days} days
+                        </span>
+                      </div>
+                      {d.country_code === userNationality ? (
+                        <span className="text-teal-dark font-medium">No visa needed</span>
+                      ) : (
+                        <Link
+                          to={`/visa?destination=${encodeURIComponent(d.country_code)}&nationality=${encodeURIComponent(userNationality)}`}
+                          className="inline-flex items-center gap-1 font-semibold text-teal-dark hover:text-teal"
+                        >
+                          <FileCheck2 className="w-3 h-3" />
+                          Visa guide
+                        </Link>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={() => toggle(d.slug)}
+                      disabled={atLimit}
+                      className={`w-full mt-3 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                        isSelected
+                          ? "bg-teal text-paper-fixed"
+                          : atLimit
+                            ? "bg-sand/40 text-ink-900/30 cursor-not-allowed"
+                            : "bg-paper border border-sand text-ink-900/70 hover:border-teal/40 hover:text-teal-dark"
+                      }`}
+                    >
+                      {isSelected ? <Check className="w-3.5 h-3.5" /> : <Scale className="w-3.5 h-3.5" />}
+                      {isSelected
+                        ? t("destination.selected", "Selected")
+                        : atLimit
+                          ? t("destination.limit", "Limit reached")
+                          : t("destination.add_compare", "Compare")}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Selection tray */}
+          {selected.length > 0 && (
+            <div className="fixed bottom-0 left-0 right-0 md:left-64 z-30 border-t border-sand bg-paper/95 backdrop-blur px-6 md:px-10 py-3 animate-fade-up">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm text-ink-600">
+                  <span className="font-semibold text-ink-900">{selected.length}</span> of {MAX_COMPARE} selected
+                  <span className="hidden sm:inline text-ink-500"> · {selectedNames.join(", ")}</span>
+                </span>
+                <button
+                  onClick={() => setSelected([])}
+                  className="text-sm text-ink-500 hover:text-sunset-dark underline"
+                >
+                  {t("common.cancel", "Clear")}
+                </button>
+                <button
+                  onClick={runComparison}
+                  disabled={selected.length < 2 || comparing}
+                  className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold bg-teal text-paper-fixed disabled:bg-sand disabled:text-ink-500 hover:bg-teal-dark transition-colors"
+                >
+                  {comparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />}
+                  {selected.length < 2
+                    ? t("destination.pick_two", "Pick at least two")
+                    : t("destination.compare_cta", "Compare")}
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
-      </>
-      )}
-    </AppShell>
+    </>
+  );
+}
+
+// FR-25.2 / SRS §2.3 — Destinations & comparison are browsable by both guests
+// and signed-in travellers.
+export default function Destinations() {
+  const { user, loading } = useAuth();
+  const { t } = useLanguage();
+
+  if (loading) return null;
+
+  if (user) {
+    return (
+      <AppShell
+        title={t("destination.title", "Explore & Compare")}
+        subtitle={t(
+          "destination.subtitle",
+          "Browse every destination, then put up to four side by side to see cost, climate and how long it takes to get there."
+        )}
+      >
+        <DestinationsBody />
+      </AppShell>
+    );
+  }
+
+  return (
+    <div className="bg-paper min-h-screen">
+      <Navbar />
+      <div className="max-w-6xl mx-auto px-6 py-14">
+        <h1 className="font-display text-3xl text-ink-900 mb-2">
+          {t("destination.title", "Explore & Compare")}
+        </h1>
+        <p className="text-ink-600 mb-8">
+          {t(
+            "destination.subtitle",
+            "Browse every destination, then put up to four side by side to see cost, climate and how long it takes to get there."
+          )}
+        </p>
+        <DestinationsBody />
+      </div>
+      <Footer />
+    </div>
   );
 }

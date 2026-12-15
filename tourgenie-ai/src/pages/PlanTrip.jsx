@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Sparkles, AlertCircle, MapPin, Globe2, Wallet, Loader2, Plane, Route } from "lucide-react";
+import { useNavigate, Link } from "react-router-dom";
+import { Sparkles, AlertCircle, MapPin, Globe2, Wallet, Loader2, Plane, Route, FileCheck2, ArrowRight } from "lucide-react";
 import AppShell from "../components/AppShell";
-import { destinationsApi, referenceApi, tripsApi } from "../lib/api";
+import { destinationsApi, referenceApi, tripsApi, visaApi } from "../lib/api";
 import { useCurrentTrip } from "../context/TripContext";
 import { useAuth } from "../context/AuthContext";
 import Button from "../components/ui/Button";
@@ -138,6 +138,7 @@ export default function PlanTrip() {
   const [destinations, setDestinations] = useState([]);
   const [countries, setCountries] = useState([]);
   const [currencies, setCurrencies] = useState([FALLBACK_CURRENCY]);
+  const [visaNotice, setVisaNotice] = useState(null);
   const [destinationMode, setDestinationMode] = useState(draft?.destinationMode || "city"); // "city" | "country"
 
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(draft?.form || {}) });
@@ -340,6 +341,28 @@ export default function PlanTrip() {
   }, [selectedOrigin, selectedDestination, destinationMode, countries, form.country_code]);
 
   const transportOptions = crossesBorder ? INTERNATIONAL_TRANSPORT : DOMESTIC_TRANSPORT;
+
+  const destinationCountryCode = useMemo(() => {
+    if (destinationMode === "country") return form.country_code || "";
+    return selectedDestination?.country_code || "";
+  }, [destinationMode, form.country_code, selectedDestination]);
+
+  // FR-25.2 — Fetch visa guidance whenever the traveller picks an international destination.
+  useEffect(() => {
+    if (!destinationCountryCode) {
+      setVisaNotice(null);
+      return;
+    }
+    let cancelled = false;
+    const nationality = user?.country_code || selectedOrigin?.country_code || "BD";
+    visaApi
+      .guide({ destination_country: destinationCountryCode, nationality })
+      .then((res) => !cancelled && setVisaNotice(res))
+      .catch(() => !cancelled && setVisaNotice(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [destinationCountryCode, user?.country_code, selectedOrigin?.country_code]);
 
   // Dropping to the international list can strand a ground mode in state.
   useEffect(() => {
@@ -728,6 +751,53 @@ export default function PlanTrip() {
                 )}
               </div>
             </fieldset>
+            {visaNotice && destinationCountryCode && (
+              <div
+                className={`sm:col-span-2 rounded-xl border px-4 py-3 text-sm ${
+                  visaNotice.domestic
+                    ? "bg-teal/10 border-teal/30 text-teal-dark"
+                    : "bg-gold/10 border-gold/30 text-ink-900"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <FileCheck2 className="w-4 h-4 shrink-0 mt-0.5 text-teal-dark" />
+                    <div>
+                      {visaNotice.domestic ? (
+                        <p className="font-medium">No visa needed — domestic travel within {visaNotice.destination_country_name}.</p>
+                      ) : visaNotice.guide ? (
+                        <>
+                          <p className="font-semibold">
+                            Visa notice ({visaNotice.nationality_name} → {visaNotice.destination_country_name}):{" "}
+                            {visaNotice.guide.visa_required === "e_visa"
+                              ? "e-Visa required"
+                              : visaNotice.guide.visa_required === "on_arrival"
+                                ? "Visa on arrival / Online"
+                                : "Visa required"}
+                          </p>
+                          <p className="text-xs text-ink-600 mt-0.5">
+                            {visaNotice.guide.processing_time ? `${visaNotice.guide.processing_time} · ` : ""}
+                            {visaNotice.guide.payment_method || "Apply directly on the official government portal."}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-xs text-ink-700">{visaNotice.message}</p>
+                      )}
+                    </div>
+                  </div>
+                  {!visaNotice.domestic && (
+                    <Link
+                      to={`/visa?destination=${encodeURIComponent(destinationCountryCode)}&nationality=${encodeURIComponent(
+                        visaNotice.nationality_code || "BD"
+                      )}`}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-dark hover:text-teal shrink-0"
+                    >
+                      Open Visa Guide <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
             <Field label="Trip name (optional)" className="sm:col-span-2">
               <input
                 name="title"

@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import User from "../models/User.js";
 import Trip from "../models/Trip.js";
+import Booking from "../models/Booking.js";
 import Attraction from "../models/Attraction.js";
 import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
@@ -8,6 +9,9 @@ import AuditLog from "../models/AuditLog.js";
 import Report from "../models/Report.js";
 import Document from "../models/Document.js";
 import Destination from "../models/Destination.js";
+import TransportOption from "../models/TransportOption.js";
+import VisaGuide from "../models/VisaGuide.js";
+import { VERIFICATION_STALE_DAYS } from "../services/visaLinkPolicy.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { parseListQuery, paginate } from "../utils/adminList.js";
 import { recordAudit } from "../services/auditLog.js";
@@ -20,11 +24,6 @@ import {
 import { ROLES } from "../middleware/auth.js";
 import { issueReauthToken, REAUTH_TTL_SECONDS } from "../middleware/reauth.js";
 import { reauthLimiter } from "../middleware/rateLimit.js";
-import { laterModel } from "../utils/laterModel.js";
-
-// Built in a later week; empty until then (see utils/laterModel.js).
-const Booking = laterModel("Booking");
-const TransportOption = laterModel("TransportOption");
 
 // FR-20 — Admin: User Management
 export const listUsers = asyncHandler(async (req, res) => {
@@ -460,6 +459,16 @@ export const confirmPassword = asyncHandler(async (req, res) => {
   const me = await User.findById(req.user._id).select("+password_hash");
   if (!me) return res.status(404).json({ message: "Account not found" });
 
+  // A staff account that has only ever signed in with Google has nothing to
+  // confirm against. Said plainly rather than counted as a wrong guess.
+  if (!me.password_hash) {
+    return res.status(403).json({
+      message:
+        'Your account signs in with Google and has no password. Set one with "Forgot password" on the login page, then try again.',
+      code: "reauth_failed",
+    });
+  }
+
   if (!(await bcrypt.compare(password, me.password_hash))) {
     // Only wrong answers are counted, so an admin working through six
     // deletions in a row never meets the limit.
@@ -499,6 +508,7 @@ export const getAttention = asyncHandler(async (req, res) => {
   const startOfDay = new Date(now);
   startOfDay.setHours(0, 0, 0, 0);
   const in30Days = new Date(now.getTime() + 30 * DAY_MS);
+  const staleVisaCutoff = new Date(now.getTime() - VERIFICATION_STALE_DAYS * DAY_MS);
 
   const [
     users,
@@ -513,6 +523,8 @@ export const getAttention = asyncHandler(async (req, res) => {
     soldOutSchedules,
     liveDestinations,
     destinationsWithAttractions,
+    brokenVisaLinks,
+    staleVisaGuides,
   ] = await Promise.all([
     User.countDocuments({ deleted_at: null }),
     Trip.countDocuments({ status: { $in: ["planned", "active"] } }),
@@ -532,6 +544,12 @@ export const getAttention = asyncHandler(async (req, res) => {
     // distinct ids is cheaper than a $lookup per destination, and the
     // difference is the number that have none.
     Attraction.distinct("destination_id", { deleted_at: null, destination_id: { $ne: null } }),
+    VisaGuide.countDocuments({ deleted_at: null, is_published: true, "link_check.ok": false }),
+    VisaGuide.countDocuments({
+      deleted_at: null,
+      is_published: true,
+      $or: [{ last_verified_at: null }, { last_verified_at: { $lt: staleVisaCutoff } }],
+    }),
   ]);
 
   const emptyDestinations = Math.max(0, liveDestinations - destinationsWithAttractions.length);
@@ -590,6 +608,20 @@ export const getAttention = asyncHandler(async (req, res) => {
         detail: "A city a traveller can pick and then be shown nothing to do",
         count: emptyDestinations,
         tab: "catalogue",
+      },
+      {
+        key: "broken_visa_links",
+        label: "Official visa links failing health check",
+        detail: "Published government portal links that did not respond cleanly",
+        count: brokenVisaLinks,
+        tab: "health",
+      },
+      {
+        key: "stale_visa_guides",
+        label: "Visa entries needing re-verification (>90 days)",
+        detail: "Rules or fees may have changed on the official portal",
+        count: staleVisaGuides,
+        tab: "visa",
       },
     ],
   });

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Loader2, CheckCircle2, XCircle, MinusCircle, AlertTriangle, Database, Mail, Server } from "lucide-react";
+import { Loader2, CheckCircle2, XCircle, MinusCircle, AlertTriangle, Database, Mail, Server, FileCheck2, ExternalLink, RefreshCw } from "lucide-react";
 import { adminApi } from "../../lib/api";
 import { ErrorBanner } from "../../components/admin/ListShell";
+import Button from "../../components/ui/Button";
 
 // System health.
 //
@@ -15,14 +16,30 @@ export default function Health() {
   const [health, setHealth] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [checkingLinks, setCheckingLinks] = useState(false);
 
-  useEffect(() => {
+  function loadHealth() {
+    setLoading(true);
     adminApi
       .health()
       .then(setHealth)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, []);
+  }
+
+  useEffect(loadHealth, []);
+
+  async function recheckVisaLinks() {
+    setCheckingLinks(true);
+    setError("");
+    try {
+      await adminApi.visaGuides.checkLinks();
+      loadHealth();
+    } catch (err) {
+      setError(err.message);
+      setCheckingLinks(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -128,6 +145,107 @@ export default function Health() {
         <p className="text-xs text-ink-500 mt-4">
           "Not called yet" is counted from this server process starting, not from the last deploy.
         </p>
+      </section>
+
+      <section className="card p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="font-display text-xl text-ink-900 flex items-center gap-2">
+              <FileCheck2 className="w-4 h-4 text-teal" /> Official visa links
+            </h3>
+            <p className="text-sm text-ink-600 mt-0.5">
+              Published government portals are checked weekly. Any link that fails to load or is older than 90 days since verification is flagged here.
+            </p>
+          </div>
+          <Button variant="secondary" size="sm" icon={RefreshCw} loading={checkingLinks} onClick={recheckVisaLinks}>
+            Check links now
+          </Button>
+        </div>
+
+        {(health?.visa_links?.broken_count > 0 || health?.visa_links?.stale_verification_count > 0) && (
+          <div className="flex items-start gap-2 bg-sunset/10 border border-sunset/30 rounded-lg px-4 py-3 mb-4 text-sm text-sunset-dark">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+            <div>
+              {health.visa_links.broken_count > 0 && (
+                <p className="font-semibold">
+                  {health.visa_links.broken_count} published official visa link{health.visa_links.broken_count === 1 ? " is" : "s are"} failing reachability checks.
+                </p>
+              )}
+              {health.visa_links.stale_verification_count > 0 && (
+                <p>
+                  {health.visa_links.stale_verification_count} visa entr{health.visa_links.stale_verification_count === 1 ? "y needs" : "ies need"} re-verification (&gt;90 days old).
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-ink-500 border-b border-sand">
+                <th className="pb-3 font-medium">Corridor</th>
+                <th className="pb-3 font-medium">Official URL</th>
+                <th className="pb-3 font-medium">Last check</th>
+                <th className="pb-3 font-medium">Verified</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-sand">
+              {(health?.visa_links?.entries || []).map((entry) => (
+                <tr key={entry.id}>
+                  <td className="py-3 font-medium text-ink-900">
+                    {entry.nationality_name} → {entry.destination_country_name}
+                  </td>
+                  <td className="py-3 text-xs">
+                    {entry.official_url ? (
+                      <a
+                        href={entry.official_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-mono text-teal-dark hover:underline"
+                      >
+                        {entry.official_url}
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td className="py-3 text-xs">
+                    {!entry.link_check?.last_checked_at ? (
+                      <span className="text-ink-500">not checked yet</span>
+                    ) : entry.link_check.ok ? (
+                      <span className="inline-flex items-center gap-1 text-teal-dark">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> HTTP {entry.link_check.status_code || 200} ·{" "}
+                        {new Date(entry.link_check.last_checked_at).toLocaleDateString()}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-sunset-dark font-medium">
+                        <XCircle className="w-3.5 h-3.5" /> {entry.link_check.error || "Failed"} ·{" "}
+                        {new Date(entry.link_check.last_checked_at).toLocaleDateString()}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-3 text-xs">
+                    {entry.last_verified_at ? new Date(entry.last_verified_at).toLocaleDateString() : "Never"}
+                    {entry.needs_recheck && (
+                      <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-gold/20 text-ink-900 text-3xs font-semibold">
+                        Needs re-checking
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {(health?.visa_links?.entries || []).length === 0 && (
+                <tr>
+                  <td colSpan={4} className="py-4 text-xs text-ink-500">
+                    No published visa entries yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <div className="grid md:grid-cols-2 gap-6">

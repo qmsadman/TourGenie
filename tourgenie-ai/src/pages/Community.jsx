@@ -216,7 +216,7 @@ function CommunityBody() {
 
                 {/* Reporting is only offered on other people's posts — your
                     own is yours to delete, not to report. */}
-                {user && String(p.user_id?._id || p.user_id) !== String(user.id || user._id) && (
+                {user && String(p.user_id?._id || p.user_id) !== String(user._id) && (
                   <button
                     type="button"
                     onClick={() => setReporting(p)}

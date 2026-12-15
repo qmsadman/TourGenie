@@ -36,6 +36,7 @@ const NOTIFY = [
   { key: "notify_departure", label: "Departure reminders", hint: "Countdown and packing nudges before you leave" },
   { key: "notify_weather", label: "Weather alerts", hint: "Rain or heat on a day you planned something outdoors" },
   { key: "notify_budget", label: "Budget warnings", hint: "When spending is tracking past what you set aside" },
+  { key: "notify_visa", label: "Visa reminders", hint: "30-day alert before international trips if visa steps aren't done" },
 ];
 
 function toDateInput(value) {
@@ -135,6 +136,7 @@ export default function Settings() {
       notify_departure: user.preferences?.notify_departure !== false,
       notify_weather: user.preferences?.notify_weather !== false,
       notify_budget: user.preferences?.notify_budget !== false,
+      notify_visa: user.preferences?.notify_visa !== false,
     });
     // Only on identity change — retyping in a field must not be overwritten
     // by a re-render of the same account.

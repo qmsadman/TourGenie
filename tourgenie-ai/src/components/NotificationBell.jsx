@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Bell, BellOff, CalendarClock, CalendarCheck, AlarmClock, Luggage, CloudRain, CloudLightning,
-  Thermometer, Snowflake, PieChart, TrendingUp, CircleAlert, FileWarning, FileX, Sparkles,
+  Thermometer, Snowflake, PieChart, TrendingUp, CircleAlert, FileWarning, FileX, FileCheck2, Sparkles,
   TicketCheck, Star, Check, Loader2, X, Trash2,
 } from "lucide-react";
 import { notificationApi } from "../lib/api";
@@ -21,7 +21,7 @@ import { useCurrentTrip } from "../context/TripContext";
 // a bell rather than crashing the panel.
 const ICONS = {
   Bell, CalendarClock, CalendarCheck, AlarmClock, Luggage, CloudRain, CloudLightning,
-  Thermometer, Snowflake, PieChart, TrendingUp, CircleAlert, FileWarning, FileX,
+  Thermometer, Snowflake, PieChart, TrendingUp, CircleAlert, FileWarning, FileX, FileCheck2,
   Sparkles, TicketCheck, Star,
 };
 
@@ -42,6 +42,7 @@ const TYPE_LABELS = {
   moderation: "Held",
   itinerary: "Itinerary",
   review: "Reviews",
+  visa: "Visa",
 };
 
 const ALL = "all";

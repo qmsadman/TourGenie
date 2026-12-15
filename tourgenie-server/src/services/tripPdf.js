@@ -171,6 +171,15 @@ function facts(doc, trip, budget) {
   if (trip.carbon?.total_kg > 0) {
     factRow(doc, "Carbon", `${trip.carbon.total_kg} kg CO2 (${trip.carbon.per_person_kg} kg per person)`);
   }
+  const destCode = trip.country_code || trip.destination_id?.country_code;
+  if (destCode && destCode !== "BD") {
+    const visaLabel = {
+      done: "Done",
+      in_progress: "In progress",
+      not_started: "Not started",
+    }[trip.visa_progress?.status] || "Check official portal";
+    factRow(doc, "Visa status", `${visaLabel} (confirm on official government portal)`);
+  }
 }
 
 function reservations(doc, transport, hotels) {

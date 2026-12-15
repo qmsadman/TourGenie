@@ -41,11 +41,26 @@ export function AuthProvider({ children }) {
     return user;
   }
 
-  async function register(name, email, password, country_code) {
-    const { token, user } = await authApi.register({ name, email, password, country_code });
+  // `credential` is the ID token from Google's button. The server verifies it
+  // and answers like a password login, creating the account on first use.
+  async function loginWithGoogle(credential, country_code) {
+    const { token, user } = await authApi.google({ credential, country_code });
     localStorage.setItem("tourgenie_token", token);
     setUser(user);
     return user;
+  }
+
+  async function register(name, email, password, language, country_code) {
+    await authApi.register({ name, email, password, language, country_code });
+    return login(email, password);
+  }
+
+  // The settings page saves one section at a time and the API answers with
+  // the whole account — this keeps the sidebar, Plan Trip pre-fill and every
+  // other reader in step without a second round trip.
+  function applyUser(next) {
+    setUser(next);
+    return next;
   }
 
   function logout() {
@@ -55,7 +70,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, loginWithGoogle, register, logout, applyUser }}>
       {children}
     </AuthContext.Provider>
   );

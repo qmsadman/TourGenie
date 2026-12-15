@@ -153,6 +153,14 @@ export const notificationTemplates = [
     message_template: "Your trip is marked complete. Share a review or a community post — the places you rate feed into what the planner recommends to other travellers.",
     severity: "info", icon: "Star", action_url: "/community",
   },
+  // ── FR-25.10 Visa reminder (30 days before departure) ──
+  {
+    code: "visa_reminder_30d", type: "visa", label: "Visa action needed (30 days before departure)",
+    trigger: { event: "visa_reminder", offset_hours: 720 },
+    title_template: "Visa reminder for {{destination}}",
+    message_template: "Your trip to {{destination}} departs in {{days}} days and your visa checklist is not marked done yet. Review the process and apply directly on the official portal: {{official_url}}",
+    severity: "warning", icon: "FileCheck2", action_url: "/visa?destination={{destination_country_code}}&trip={{trip_id}}",
+  },
 ];
 
 export default notificationTemplates;

@@ -1,8 +1,12 @@
 // Where the API lives.
 //
-// VITE_API_URL wins when it is set, which is what a split deployment needs.
-// With nothing set, a developer's machine talks to the API on port 5000 and
-// anywhere else the client and the API share an origin, so "/api" is right.
+// VITE_API_URL wins when it is set, which is what a split deployment needs —
+// client on one host, API on another. With nothing set the default depends on
+// where the page is being served from: on a developer's machine the API is a
+// separate process on port 5000, but anywhere else the client and the API are
+// the same Vercel project sharing an origin, so a relative "/api" is correct
+// and needs no configuration. Getting this wrong is invisible until deploy,
+// when every request goes to a localhost that isn't there.
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
 const API_URL =
@@ -11,21 +15,25 @@ const API_URL =
     ? "/api"
     : "http://localhost:5000/api");
 
-export function getToken() {
+function getToken() {
   return localStorage.getItem("tourgenie_token");
 }
 
-// Changing a password retires every token signed before it, including the
-// one this tab holds. The server answers with a replacement; storing it here
-// stops the next request signing the user out of the page they just used.
+/**
+ * Changing a password retires every token signed before it, including the
+ * one this tab is holding. The server answers with a replacement; storing it
+ * here is what stops the next request 401-ing the user out of the settings
+ * page they just used correctly.
+ */
 export function setToken(token) {
   if (token) localStorage.setItem("tourgenie_token", token);
 }
 
-// A login lasts a week, and changing the password ends it early. Either way
-// every request starts coming back 401; the first such answer ends the
-// session cleanly and sends the traveller to the login screen with a note
-// saying why, instead of leaving an error banner on the page they were on.
+// A login lasts a week. When it runs out, every request starts coming back
+// 401 — and the app used to render that as a red "Not authorized" banner on
+// whichever page you were on, forever, with no hint that logging in again
+// was the fix. Now the first such answer ends the session cleanly and sends
+// you to the login screen with an explanation.
 export const SESSION_EXPIRED_EVENT = "tourgenie:session-expired";
 const EXPIRY_NOTICE_KEY = "tourgenie_session_expired";
 
@@ -44,6 +52,7 @@ function endExpiredSession() {
     // Storage blocked — the event below still signs the user out in memory.
   }
   window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  // Let the whole burst of in-flight requests settle before re-arming.
   setTimeout(() => {
     expiring = false;
   }, 1000);
@@ -61,270 +70,45 @@ export function consumeSessionExpiredNotice() {
 }
 
 async function request(path, { method = "GET", body, auth = true, reauthToken } = {}) {
+  const headers = { "Content-Type": "application/json" };
   const token = getToken();
-  const response = await fetch(`${API_URL}${path}`, {
+  if (auth && token) headers.Authorization = `Bearer ${token}`;
+  // The two-minute confirmation from POST /admin/reauth. A handful of admin
+  // actions ask for the password again and won't run without it.
+  if (reauthToken) headers["x-reauth-token"] = reauthToken;
+
+  const res = await fetch(`${API_URL}${path}`, {
     method,
-    headers: {
-      "Content-Type": "application/json",
-      ...(auth && token ? { Authorization: `Bearer ${token}` } : {}),
-      // The two-minute confirmation from POST /admin/reauth. A handful of admin
-      // actions ask for the password again and won't run without it.
-      ...(reauthToken ? { "x-reauth-token": reauthToken } : {}),
-    },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
 
   let data = null;
   try {
-    data = await response.json();
+    data = await res.json();
   } catch {
-    // Empty responses are valid for delete operations.
+    // no JSON body (e.g. 204)
   }
 
-  if (!response.ok) {
+  if (!res.ok) {
     // Only when a token was actually sent: a 401 from the login form means
     // "wrong password", not "your session ended", and must stay on the page.
-    if (response.status === 401 && auth && token) endExpiredSession();
+    if (res.status === 401 && auth && token) endExpiredSession();
 
-    const error = new Error(data?.message || `Request failed with status ${response.status}`);
-    error.status = response.status;
-    // The whole body, for callers that read fields the API puts at the top
-    // level — `retry_after` on a rate-limited request, `expired` on a code.
+    const message = data?.message || `Request failed with status ${res.status}`;
+    const error = new Error(message);
+    error.status = res.status;
+    // Structured context the API attached (e.g. the cost estimate behind a
+    // rejected budget) so callers can show numbers, not just the sentence.
+    error.details = data?.details;
+    // The whole error body, for handlers that read fields the API puts at the
+    // top level (e.g. `retry_after` on a rate-limited reset request).
     error.body = data;
     throw error;
   }
 
   return data;
 }
-
-export const authApi = {
-  register: (payload) => request("/auth/register", { method: "POST", body: payload, auth: false }),
-  login: (payload) => request("/auth/login", { method: "POST", body: payload, auth: false }),
-  me: () => request("/auth/me"),
-  // Account settings — send only the keys being changed.
-  updateMe: (payload) => request("/auth/me", { method: "PATCH", body: payload }),
-  changePassword: (current_password, new_password) =>
-    request("/auth/change-password", { method: "POST", body: { current_password, new_password } }),
-  // Password recovery. forgotPassword is also the resend — the server applies
-  // its own cooldown, so the UI only has to mirror it.
-  forgotPassword: (email) => request("/auth/forgot-password", { method: "POST", body: { email }, auth: false }),
-  verifyOtp: (email, otp) => request("/auth/verify-otp", { method: "POST", body: { email, otp }, auth: false }),
-  resetPassword: (reset_token, password) =>
-    request("/auth/reset-password", { method: "POST", body: { reset_token, password }, auth: false }),
-};
-
-export const tripsApi = {
-  list: () => request("/trips"),
-  create: (payload) => request("/trips", { method: "POST", body: payload }),
-  // What a trip would cost, without creating it — powers the live figure
-  // under the budget field on the Plan a trip form.
-  estimate: (payload) => request("/trips/estimate", { method: "POST", body: payload }),
-  get: (id) => request(`/trips/${id}`),
-  update: (id, payload) => request(`/trips/${id}`, { method: "PATCH", body: payload }),
-  remove: (id) => request(`/trips/${id}`, { method: "DELETE" }),
-  // FR-03 — confirms the trip and emails the plan as a PDF. Returns as soon
-  // as the trip is confirmed; `email.queued` says whether a send was started.
-  confirm: (id) => request(`/trips/${id}/confirm`, { method: "POST" }),
-  // The cities this trip covers — the traveller's picks where they made any.
-  cities: (id) => request(`/trips/${id}/cities`),
-
-  // Sharing. Everything but `accept` is the owner's; the API enforces that.
-  shares: {
-    list: (id) => request(`/trips/${id}/shares`),
-    invite: (id, { email, role }) => request(`/trips/${id}/shares`, { method: "POST", body: { email, role } }),
-    setRole: (id, shareId, role) =>
-      request(`/trips/${id}/shares/${shareId}`, { method: "PATCH", body: { role } }),
-    revoke: (id, shareId) => request(`/trips/${id}/shares/${shareId}`, { method: "DELETE" }),
-    // Claims an invite from the link in its email.
-    accept: (token) => request(`/trips/shares/accept/${token}`, { method: "POST" }),
-  },
-};
-
-export const itineraryApi = {
-  get: (tripId) => request(`/trips/${tripId}/itinerary`),
-  generateAI: (tripId) => request(`/trips/${tripId}/itinerary/generate`, { method: "POST" }),
-  generate: (tripId, items) => request(`/trips/${tripId}/itinerary`, { method: "POST", body: { items } }),
-  update: (tripId, itemId, payload) =>
-    request(`/trips/${tripId}/itinerary/${itemId}`, { method: "PATCH", body: payload }),
-  remove: (tripId, itemId) => request(`/trips/${tripId}/itinerary/${itemId}`, { method: "DELETE" }),
-  selectTransport: (tripId, itemId, payload) =>
-    request(`/trips/${tripId}/itinerary/${itemId}/transport`, { method: "PUT", body: payload }),
-  // Drag-and-drop reordering. Sends every affected row's new {day, time} in
-  // one call and gets the whole re-sorted itinerary back, so the list can't
-  // land half-updated the way one-PATCH-per-item did.
-  reorder: (tripId, items) =>
-    request(`/trips/${tripId}/itinerary/reorder`, { method: "PATCH", body: { items } }),
-};
-
-export const attractionApi = {
-  list: (params) => request(`/attractions${toQuery(params)}`, { auth: false }),
-};
-
-export const flightApi = {
-  // With return_date the server quotes ROUND-TRIP fares — one price covering
-  // both directions, counted once in the budget.
-  search: ({ origin, destination, date, return_date, travelers }) =>
-    request(`/flights${toQuery({ origin, destination, date, return_date, travelers })}`),
-};
-
-export const routeApi = {
-  get: (from, to, mode) => request(`/routes${toQuery({ from, to, mode })}`, { auth: false }),
-  // FR-06 — every seeded variant for a pair (fastest / scenic / cheapest).
-  options: (from, to) => request(`/routes/options${toQuery({ from, to })}`, { auth: false }),
-  // FR-06 — the whole journey for a trip, leg by leg, variants included.
-  trip: (tripId) => request(`/trips/${tripId}/route`),
-};
-
-function toQuery(params = {}) {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== "") query.set(key, value);
-  }
-  const text = query.toString();
-  return text ? `?${text}` : "";
-}
-
-// The public catalogue. Readable without signing in.
-export const destinationsApi = {
-  list: (params) => request(`/destinations${toQuery(params)}`, { auth: false }),
-  get: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}`, { auth: false }),
-  // FR-11 — the twelve monthly climate normals and a best-time summary.
-  climate: (idOrSlug) => request(`/destinations/${encodeURIComponent(idOrSlug)}/climate`, { auth: false }),
-  // Up to four destinations side by side; origin sets the "getting there" column.
-  compare: (slugs, origin) =>
-    request(`/destinations/compare${toQuery({ slugs: slugs.join(","), origin })}`, { auth: false }),
-};
-
-// FR-19 — the community feed. Readable signed out; posting and liking need an account.
-export const communityApi = {
-  places: () => request("/community/places", { auth: false }),
-  list: (place) => request(`/community${toQuery({ place: place === "All places" ? "" : place })}`),
-  create: (payload) => request("/community", { method: "POST", body: payload }),
-  like: (postId) => request(`/community/${postId}/like`, { method: "POST" }),
-};
-
-// FR-23 — a traveller flagging a post or review for the moderators.
-export const reportApi = {
-  create: (payload) => request("/reports", { method: "POST", body: payload }),
-  mine: () => request("/reports/mine"),
-};
-
-// FR-15 — the traveller's own travel documents.
-export const documentApi = {
-  list: () => request("/documents"),
-  add: (payload) => request("/documents", { method: "POST", body: payload }),
-  remove: (id) => request(`/documents/${id}`, { method: "DELETE" }),
-};
-
-// FR-14 — a packing list built from the trip's forecast, length and party size.
-export const packingApi = {
-  get: (tripId) => request(`/trips/${tripId}/packing-list`),
-  generate: (tripId) => request(`/trips/${tripId}/packing-list/generate`, { method: "POST" }),
-  toggle: (tripId, category, name, checked) =>
-    request(`/trips/${tripId}/packing-list/items`, { method: "PATCH", body: { category, name, checked } }),
-};
-
-// FR-07 — the hotel catalogue, and the pick that puts a hotel on a trip.
-export const hotelApi = {
-  list: (params) => request(`/hotels${toQuery(params)}`, { auth: false }),
-  select: (hotelId, tripId, city) =>
-    request(`/hotels/${hotelId}/select`, { method: "POST", body: { trip_id: tripId, ...(city ? { city } : {}) } }),
-};
-
-export const referenceApi = {
-  countries: () => request("/reference/countries", { auth: false }),
-  currencies: () => request("/reference/currencies", { auth: false }),
-  interestTags: () => request("/reference/interest-tags", { auth: false }),
-  expenseCategories: () => request("/reference/expense-categories", { auth: false }),
-  // FR-17 — languages for the switcher, and one language's string table.
-  languages: () => request("/reference/languages", { auth: false }),
-  translation: (lang) => request(`/reference/translations/${lang}`, { auth: false }),
-};
-
-// FR-09 / FR-10 — a trip's budget and the expenses logged against it.
-export const expenseApi = {
-  budgetSummary: (tripId) => request(`/trips/${tripId}/budget`),
-  list: (tripId) => request(`/trips/${tripId}/expenses`),
-  add: (tripId, payload) => request(`/trips/${tripId}/expenses`, { method: "POST", body: payload }),
-  update: (tripId, expenseId, payload) =>
-    request(`/trips/${tripId}/expenses/${expenseId}`, { method: "PATCH", body: payload }),
-  remove: (tripId, expenseId) => request(`/trips/${tripId}/expenses/${expenseId}`, { method: "DELETE" }),
-};
-
-// FR-11 — the forecast for each day of a trip, and the rainy-day rewrite
-// (apply false previews it, apply true writes it to the itinerary).
-export const weatherApi = {
-  trip: (tripId) => request(`/trips/${tripId}/weather`),
-  swap: (tripId, apply = false) =>
-    request(`/trips/${tripId}/weather-swap`, { method: "POST", body: { apply } }),
-};
-
-// FR-05 — the chat assistant.
-export const chatApi = {
-  quickActions: () => request("/chat/quick-actions"),
-  session: (tripId) => request(`/chat/session${toQuery({ trip_id: tripId })}`),
-  send: (message, tripId, sessionId) =>
-    request("/chat/messages", {
-      method: "POST",
-      body: { message, trip_id: tripId || undefined, session_id: sessionId || undefined },
-    }),
-};
-
-export const transportApi = {
-  list: (params = {}) => {
-    const qs = new URLSearchParams(params).toString();
-    return request(`/transport${qs ? `?${qs}` : ""}`, { auth: false });
-  },
-};
-
-export const bookingApi = {
-  create: (payload) => request("/bookings", { method: "POST", body: payload }),
-  forTrip: (tripId) => request(`/bookings/trips/${tripId}`),
-  cancel: (tripId, bookingId) =>
-    request(`/bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
-  // Which seats are already sold on a given departure.
-  availability: (transportId, date) =>
-    request(`/transport/${transportId}/availability${date ? `?date=${date}` : ""}`, { auth: false }),
-};
-
-export const hotelBookingApi = {
-  availability: (hotelId, checkIn, checkOut) => {
-    const qs = new URLSearchParams({ ...(checkIn && { check_in: checkIn }), ...(checkOut && { check_out: checkOut }) }).toString();
-    return request(`/hotels/${hotelId}/availability${qs ? `?${qs}` : ""}`, { auth: false });
-  },
-  create: (payload) => request("/hotel-bookings", { method: "POST", body: payload }),
-  forTrip: (tripId) => request(`/hotel-bookings/trips/${tripId}`),
-  cancel: (tripId, bookingId) =>
-    request(`/hotel-bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
-};
-
-export const paymentApi = {
-  init: (bookingKind, bookingRef) =>
-    request("/payments/init", { method: "POST", body: { booking_kind: bookingKind, booking_ref: bookingRef } }),
-  list: () => request("/payments"),
-  get: (tranId) => request(`/payments/${tranId}`),
-  refund: (tranId) => request(`/payments/${tranId}/refund`, { method: "POST" }),
-};
-
-export const notificationApi = {
-  list: (params = {}) => {
-    const qs = new URLSearchParams(params).toString();
-    return request(`/notifications${qs ? `?${qs}` : ""}`);
-  },
-  unreadCount: () => request("/notifications/unread-count"),
-  refresh: () => request("/notifications/refresh", { method: "POST" }),
-  markRead: (id) => request(`/notifications/${id}/read`, { method: "PATCH" }),
-  markAllRead: () => request("/notifications/read-all", { method: "PATCH" }),
-  remove: (id) => request(`/notifications/${id}`, { method: "DELETE" }),
-  // Drops everything already read. The sweep regenerates anything whose
-  // trigger still holds, so clearing is tidying, not suppression.
-  clearRead: () => request("/notifications/read", { method: "DELETE" }),
-};
-
-// FR-13 — nearby services around a point or in a city.
-export const nearbyApi = {
-  list: (params) => request(`/nearby${toQuery(params)}`, { auth: false }),
-};
 
 // A file, not JSON. The admin exports stream CSV straight from a cursor, so
 // they can't go through request() — but they still need the bearer token, and
@@ -364,6 +148,302 @@ async function downloadFile(path, fallbackName, { reauthToken } = {}) {
   return { filename: a.download, bytes: blob.size };
 }
 
+export const authApi = {
+  register: (payload) => request("/auth/register", { method: "POST", body: payload, auth: false }),
+  login: (payload) => request("/auth/login", { method: "POST", body: payload, auth: false }),
+  me: () => request("/auth/me"),
+  // Federated sign-in. `providers` says which buttons to draw (Google's
+  // client ID, or null when the server has none configured); `google` trades
+  // the ID token Google's button produced for a TourGenie session.
+  providers: () => request("/auth/providers", { auth: false }),
+  google: (payload) => request("/auth/google", { method: "POST", body: payload, auth: false }),
+  // Account settings — send only the keys being changed; anything omitted
+  // is left as it is.
+  updateMe: (payload) => request("/auth/me", { method: "PATCH", body: payload }),
+  changePassword: (current_password, new_password) =>
+    request("/auth/change-password", { method: "POST", body: { current_password, new_password } }),
+  // Password recovery. forgotPassword is also the resend — the server applies
+  // its own cooldown, so the UI only has to mirror it.
+  forgotPassword: (email) => request("/auth/forgot-password", { method: "POST", body: { email }, auth: false }),
+  verifyOtp: (email, otp) => request("/auth/verify-otp", { method: "POST", body: { email, otp }, auth: false }),
+  resetPassword: (reset_token, password) =>
+    request("/auth/reset-password", { method: "POST", body: { reset_token, password }, auth: false }),
+};
+
+export const tripsApi = {
+  list: () => request("/trips"),
+  create: (payload) => request("/trips", { method: "POST", body: payload }),
+  // What a trip would cost, without creating it — powers the live figure
+  // under the budget field on the Plan a trip form.
+  estimate: (payload) => request("/trips/estimate", { method: "POST", body: payload }),
+  get: (id) => request(`/trips/${id}`),
+  update: (id, payload) => request(`/trips/${id}`, { method: "PATCH", body: payload }),
+  remove: (id) => request(`/trips/${id}`, { method: "DELETE" }),
+  // FR-03 — confirms the trip and emails the plan as a PDF. Returns as soon
+  // as the trip is confirmed; `email.queued` says whether a send was started.
+  confirm: (id) => request(`/trips/${id}/confirm`, { method: "POST" }),
+  // The cities this trip covers — the traveller's picks where they made any,
+  // narrowed by the same rule the itinerary planner uses. `all_cities` backs
+  // the "show every city in the country" escape hatch.
+  cities: (id) => request(`/trips/${id}/cities`),
+  // FR-25 — per-trip visa guidance & interactive step progress.
+  visa: (id, nationality) =>
+    request(`/trips/${id}/visa${nationality ? `?nationality=${encodeURIComponent(nationality)}` : ""}`),
+  updateVisaProgress: (id, payload) =>
+    request(`/trips/${id}/visa-progress`, { method: "PATCH", body: payload }),
+
+  // Sharing. Everything but `accept` is the owner's; the API enforces that
+  // and answers 404 to anyone else, so these are safe to call optimistically.
+  shares: {
+    list: (id) => request(`/trips/${id}/shares`),
+    invite: (id, { email, role }) => request(`/trips/${id}/shares`, { method: "POST", body: { email, role } }),
+    setRole: (id, shareId, role) =>
+      request(`/trips/${id}/shares/${shareId}`, { method: "PATCH", body: { role } }),
+    revoke: (id, shareId) => request(`/trips/${id}/shares/${shareId}`, { method: "DELETE" }),
+    // Claims an invite from the link in its email. Already-accepted invites
+    // come back fine, so the dashboard can call this without checking first.
+    accept: (token) => request(`/trips/shares/accept/${token}`, { method: "POST" }),
+  },
+};
+
+export const referenceApi = {
+  currencies: () => request("/reference/currencies", { auth: false }),
+  expenseCategories: () => request("/reference/expense-categories", { auth: false }),
+  // FR-17 — languages for the switcher, and one language's string table.
+  languages: () => request("/reference/languages", { auth: false }),
+  translation: (lang) => request(`/reference/translations/${lang}`, { auth: false }),
+};
+
+export const destinationsApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/destinations${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+  get: (idOrSlug) => request(`/destinations/${idOrSlug}`, { auth: false }),
+  // Best time to visit — 12 monthly climate normals plus a summary.
+  climate: (idOrSlug) => request(`/destinations/${idOrSlug}/climate`, { auth: false }),
+  // Side-by-side comparison of up to four destinations, in one request.
+  compare: (slugs, origin) => {
+    const qs = new URLSearchParams({
+      slugs: Array.isArray(slugs) ? slugs.join(",") : slugs,
+      ...(origin && { origin }),
+    }).toString();
+    return request(`/destinations/compare?${qs}`, { auth: false });
+  },
+};
+
+export const itineraryApi = {
+  get: (tripId) => request(`/trips/${tripId}/itinerary`),
+  generateAI: (tripId) => request(`/trips/${tripId}/itinerary/generate`, { method: "POST" }),
+  generate: (tripId, items) => request(`/trips/${tripId}/itinerary`, { method: "POST", body: { items } }),
+  update: (tripId, itemId, payload) =>
+    request(`/trips/${tripId}/itinerary/${itemId}`, { method: "PATCH", body: payload }),
+  remove: (tripId, itemId) => request(`/trips/${tripId}/itinerary/${itemId}`, { method: "DELETE" }),
+  selectTransport: (tripId, itemId, payload) =>
+    request(`/trips/${tripId}/itinerary/${itemId}/transport`, { method: "PUT", body: payload }),
+  // Drag-and-drop reordering. Sends every affected row's new {day, time} in
+  // one call and gets the whole re-sorted itinerary back, so the list can't
+  // land half-updated the way one-PATCH-per-item did.
+  reorder: (tripId, items) =>
+    request(`/trips/${tripId}/itinerary/reorder`, { method: "PATCH", body: { items } }),
+};
+
+export const expenseApi = {
+  budgetSummary: (tripId) => request(`/trips/${tripId}/budget`),
+  list: (tripId) => request(`/trips/${tripId}/expenses`),
+  add: (tripId, payload) => request(`/trips/${tripId}/expenses`, { method: "POST", body: payload }),
+  remove: (tripId, expenseId) => request(`/trips/${tripId}/expenses/${expenseId}`, { method: "DELETE" }),
+};
+
+export const hotelApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/hotels${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+  select: (hotelId, tripId, city) =>
+    request(`/hotels/${hotelId}/select`, { method: "POST", body: { trip_id: tripId, ...(city && { city }) } }),
+};
+
+export const attractionApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/attractions${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+};
+
+export const transportApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/transport${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+};
+
+export const flightApi = {
+  // With return_date the server quotes ROUND-TRIP fares — one price covering
+  // both directions, counted once in the budget.
+  search: ({ origin, destination, date, return_date, travelers }) => {
+    const qs = new URLSearchParams({
+      origin,
+      destination,
+      ...(date && { date }),
+      ...(return_date && { return_date }),
+      ...(travelers && { travelers }),
+    }).toString();
+    return request(`/flights?${qs}`);
+  },
+};
+
+export const routeApi = {
+  get: (from, to, mode) => {
+    const qs = new URLSearchParams({ from, to, ...(mode && { mode }) }).toString();
+    return request(`/routes?${qs}`, { auth: false });
+  },
+  // FR-06 — every seeded variant for a pair (fastest / scenic / cheapest).
+  options: (from, to) => {
+    const qs = new URLSearchParams({ from, to }).toString();
+    return request(`/routes/options?${qs}`, { auth: false });
+  },
+  // FR-06 — the whole journey for a trip, leg by leg, variants included.
+  trip: (tripId) => request(`/trips/${tripId}/route`),
+};
+
+// FR-11 — per-day forecast aligned to the trip's itinerary.
+export const weatherApi = {
+  trip: (tripId) => request(`/trips/${tripId}/weather`),
+  // Preview by default; apply:true writes the swaps to the itinerary.
+  swap: (tripId, apply = false) =>
+    request(`/trips/${tripId}/weather-swap${apply ? "?apply=true" : ""}`, { method: "POST" }),
+};
+
+// FR-15 — smart packing list, persisted per trip.
+export const packingApi = {
+  get: (tripId) => request(`/trips/${tripId}/packing-list`),
+  generate: (tripId) => request(`/trips/${tripId}/packing-list/generate`, { method: "POST" }),
+  toggle: (tripId, category, name, checked) =>
+    request(`/trips/${tripId}/packing-list/items`, { method: "PATCH", body: { category, name, checked } }),
+};
+
+// FR-25 — Visa guidance and official government application links (public + authenticated).
+export const visaApi = {
+  countries: () => request("/visa/countries", { auth: false }),
+  guide: ({ destination_country, nationality } = {}) => {
+    const qs = new URLSearchParams({
+      ...(destination_country && { destination_country }),
+      ...(nationality && { nationality }),
+    }).toString();
+    return request(`/visa/guide${qs ? `?${qs}` : ""}`);
+  },
+  guides: ({ destination_country, nationality } = {}) => {
+    const qs = new URLSearchParams({
+      ...(destination_country && { destination_country }),
+      ...(nationality && { nationality }),
+    }).toString();
+    return request(`/visa/guides${qs ? `?${qs}` : ""}`);
+  },
+};
+
+// FR-13 — nearby services from the 2dsphere index.
+export const nearbyApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/nearby?${qs}`, { auth: false });
+  },
+};
+
+// FR-14 — travel documents.
+export const documentApi = {
+  list: () => request("/documents"),
+  add: (payload) => request("/documents", { method: "POST", body: payload }),
+  remove: (id) => request(`/documents/${id}`, { method: "DELETE" }),
+};
+
+export const chatApi = {
+  quickActions: () => request("/chat/quick-actions"),
+  session: (tripId) => request(`/chat/session${tripId ? `?trip_id=${tripId}` : ""}`),
+  send: (message, tripId, sessionId) =>
+    request("/chat/messages", {
+      method: "POST",
+      body: { message, trip_id: tripId || undefined, session_id: sessionId || undefined },
+    }),
+};
+
+// FR-08 — mock ticket booking. Demonstration records: no carrier API and
+// no payment gateway is involved at any point.
+export const bookingApi = {
+  create: (payload) => request("/bookings", { method: "POST", body: payload }),
+  forTrip: (tripId) => request(`/bookings/trips/${tripId}`),
+  cancel: (tripId, bookingId) =>
+    request(`/bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
+  // Which seats are already sold on a given departure.
+  availability: (transportId, date) =>
+    request(`/transport/${transportId}/availability${date ? `?date=${date}` : ""}`, { auth: false }),
+};
+
+// FR-08 for accommodation. A reservation is a demonstration record until it
+// is paid for through paymentApi below; nothing is ever reserved with the
+// property itself.
+export const hotelBookingApi = {
+  availability: (hotelId, checkIn, checkOut) => {
+    const qs = new URLSearchParams({ ...(checkIn && { check_in: checkIn }), ...(checkOut && { check_out: checkOut }) }).toString();
+    return request(`/hotels/${hotelId}/availability${qs ? `?${qs}` : ""}`, { auth: false });
+  },
+  create: (payload) => request("/hotel-bookings", { method: "POST", body: payload }),
+  forTrip: (tripId) => request(`/hotel-bookings/trips/${tripId}`),
+  cancel: (tripId, bookingId) =>
+    request(`/hotel-bookings/trips/${tripId}/${bookingId}/cancel`, { method: "PATCH" }),
+};
+
+// FR-08 — real payment through SSLCommerz.
+//
+// init() hands back a gateway URL the browser is sent to; the traveller comes
+// back to /booking?payment=… once the gateway has redirected through the API.
+// Nothing here decides whether a payment succeeded — the server validates
+// against SSLCommerz before it will mark anything paid.
+export const paymentApi = {
+  init: (bookingKind, bookingRef) =>
+    request("/payments/init", { method: "POST", body: { booking_kind: bookingKind, booking_ref: bookingRef } }),
+  list: () => request("/payments"),
+  get: (tranId) => request(`/payments/${tranId}`),
+  refund: (tranId) => request(`/payments/${tranId}/refund`, { method: "POST" }),
+};
+
+// FR-18 — reading the list is what runs the rule sweep server-side.
+export const notificationApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/notifications${qs ? `?${qs}` : ""}`);
+  },
+  unreadCount: () => request("/notifications/unread-count"),
+  refresh: () => request("/notifications/refresh", { method: "POST" }),
+  markRead: (id) => request(`/notifications/${id}/read`, { method: "PATCH" }),
+  markAllRead: () => request("/notifications/read-all", { method: "PATCH" }),
+  remove: (id) => request(`/notifications/${id}`, { method: "DELETE" }),
+  // Drops everything already read. The sweep regenerates anything whose
+  // trigger still holds, so clearing is tidying, not suppression.
+  clearRead: () => request("/notifications/read", { method: "DELETE" }),
+};
+
+export const communityApi = {
+  // Sent with the token when there is one: the feed is public, but it marks
+  // the posts you've already liked.
+  list: (place) =>
+    request(`/community-posts${place && place !== "All places" ? `?place=${encodeURIComponent(place)}` : ""}`),
+  places: () => request("/community-posts/places", { auth: false }),
+  create: (payload) => request("/community-posts", { method: "POST", body: payload }),
+  like: (id) => request(`/community-posts/${id}/like`, { method: "POST" }),
+};
+
+// FR-23 — flagging someone else's post or review. One report per person per
+// thing; the server answers 409 on a second attempt.
+export const reportApi = {
+  create: ({ target_type, target_id, reason, details }) =>
+    request("/reports", { method: "POST", body: { target_type, target_id, reason, details } }),
+  mine: () => request("/reports/mine"),
+};
+
+// Admin lists all speak the same query language — see utils/adminList.js on
+// the server. `params` is {q, page, limit, sort, ...filters}; the answer is
+// always { rows, page, limit, total, pages }.
 function adminList(resource, params = {}) {
   const qs = new URLSearchParams(
     Object.entries(params).filter(([, v]) => v !== "" && v !== null && v !== undefined)
@@ -525,4 +605,19 @@ export const adminApi = {
         { reauthToken }
       ),
   },
+
+  // FR-25 — Admin visa catalogue management & weekly official link checks.
+  visaGuides: {
+    list: (params) => adminList("visa-guides", params),
+    create: (payload) => request("/admin/visa-guides", { method: "POST", body: payload }),
+    update: (id, payload) => request(`/admin/visa-guides/${id}`, { method: "PATCH", body: payload }),
+    publish: (id) => request(`/admin/visa-guides/${id}/publish`, { method: "POST" }),
+    unpublish: (id) => request(`/admin/visa-guides/${id}/unpublish`, { method: "POST" }),
+    verify: (id) => request(`/admin/visa-guides/${id}/verify`, { method: "POST" }),
+    remove: (id) => request(`/admin/visa-guides/${id}`, { method: "DELETE" }),
+    restore: (id) => request(`/admin/visa-guides/${id}/restore`, { method: "POST" }),
+    checkLinks: () => request("/admin/visa-guides/check-links", { method: "POST" }),
+  },
 };
+
+export { getToken };

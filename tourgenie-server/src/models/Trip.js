@@ -114,6 +114,14 @@ const tripSchema = new mongoose.Schema(
     // so two confirm requests in flight together can only produce one email.
     confirmed_at: { type: Date, default: null },
     confirmation_email_sent_at: { type: Date, default: null },
+
+    // FR-25 — per-trip visa checklist progress for international trips.
+    visa_progress: {
+      guide_id: { type: mongoose.Schema.Types.ObjectId, ref: "VisaGuide", default: null },
+      completed_steps: { type: [Number], default: [] },
+      status: { type: String, enum: ["not_started", "in_progress", "done"], default: "not_started" },
+      updated_at: { type: Date, default: null },
+    },
   },
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } }
 );

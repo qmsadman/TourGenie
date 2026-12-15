@@ -1,42 +1,61 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertCircle, Globe2, Lock, Mail, UserRound } from "lucide-react";
-import AuthLayout from "../components/AuthLayout";
+import { Mail, Lock, User, AlertCircle, Globe2 } from "lucide-react";
+import RouteLine from "../components/RouteLine";
 import { useAuth } from "../context/AuthContext";
-import { referenceApi } from "../lib/api";
+import { destinationsApi } from "../lib/api";
+import AuthLayout from "../components/AuthLayout";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
 export default function Register() {
   const navigate = useNavigate();
-  const { register } = useAuth();
+  const { register, loginWithGoogle } = useAuth();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [countries, setCountries] = useState([]);
-  const [countryCode, setCountryCode] = useState("BD");
+  const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [countryCode, setCountryCode] = useState("BD");
+  const [countries, setCountries] = useState([
+    { country_code: "BD", name: "Bangladesh" },
+    { country_code: "TH", name: "Thailand" },
+    { country_code: "MY", name: "Malaysia" },
+    { country_code: "IN", name: "India" },
+    { country_code: "NP", name: "Nepal" },
+  ]);
 
-  // The picker is a nicety, not a gate: if the list can't load, the field
-  // stays hidden and the account takes the server's default country.
   useEffect(() => {
-    referenceApi
-      .countries()
-      .then(({ countries }) => {
-        setCountries(countries || []);
-        if (countries?.length && !countries.some((c) => c.code === "BD")) setCountryCode(countries[0].code);
-      })
-      .catch(() => setCountries([]));
+    destinationsApi.list({ limit: 1 }).then(({ countries: rows }) => {
+      const core = (rows || []).filter((country) => country.is_core);
+      if (core.length) setCountries(core);
+    }).catch(() => {});
   }, []);
 
-  async function handleSubmit(event) {
-    event.preventDefault();
+  // Signing up with Google skips the name, email and password fields, but the
+  // home country chosen above still applies to a brand-new account. If the
+  // Google address already has an account, this simply signs in to it.
+  async function handleGoogle(credential) {
     setError("");
+    await loginWithGoogle(credential, countryCode);
+    navigate("/dashboard");
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError("");
+
+    if (password !== confirm) {
+      setError("Passwords don't match");
+      return;
+    }
+
     setLoading(true);
     try {
-      await register(name, email, password, countries.length ? countryCode : undefined);
-      navigate("/dashboard", { replace: true });
+      await register(name, email, password, "en", countryCode);
+      navigate("/dashboard");
     } catch (err) {
-      setError(err.message || "Couldn't create your account");
+      setError(err.message || "Registration failed");
     } finally {
       setLoading(false);
     }
@@ -44,99 +63,118 @@ export default function Register() {
 
   return (
     <AuthLayout
-      headline="Start your TourGenie account."
-      sub="Create an account to keep your saved trips together."
+      headline="Your first itinerary is four questions away."
+      sub="Tell us where, when, how many and how much. The rest — days, routes, hotels, costs — is filled in for you."
     >
-      <h1 className="font-display text-2xl text-paper mb-1">Create account</h1>
-      <p className="text-sm text-paper/50 mb-6">It only takes a moment to get started.</p>
+          <h1 className="font-display text-2xl text-paper mb-1">Create your account</h1>
+          <p className="text-sm text-paper/50 mb-6">Start planning your first AI-generated trip.</p>
 
-      {error && (
-        <div role="alert" className="flex items-start gap-2 bg-sunset/10 border border-sunset/30 text-sunset text-sm rounded-lg px-3 py-2.5 mb-4">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <form className="space-y-4" onSubmit={handleSubmit}>
-        <label className="block">
-          <span className="text-sm font-medium text-paper/60 mb-1.5 block">Name</span>
-          <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
-            <UserRound className="w-4 h-4 text-paper/30" />
-            <input
-              type="text"
-              required
-              autoComplete="name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Your name"
-              className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
-            />
-          </div>
-        </label>
-        <label className="block">
-          <span className="text-sm font-medium text-paper/60 mb-1.5 block">Email</span>
-          <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
-            <Mail className="w-4 h-4 text-paper/30" />
-            <input
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="you@example.com"
-              className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
-            />
-          </div>
-        </label>
-        {countries.length > 0 && (
-          <label className="block">
-            <span className="text-sm font-medium text-paper/60 mb-1.5 block">Country</span>
-            <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
-              <Globe2 className="w-4 h-4 text-paper/30" />
-              <select
-                value={countryCode}
-                onChange={(event) => setCountryCode(event.target.value)}
-                autoComplete="country"
-                className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none cursor-pointer"
-              >
-                {countries.map((country) => (
-                  <option key={country.code} value={country.code} className="bg-ink-900 text-paper">
-                    {country.name}
-                  </option>
-                ))}
-              </select>
+          {error && (
+            <div className="flex items-start gap-2 bg-sunset/10 border border-sunset/30 text-sunset text-sm rounded-lg px-3 py-2.5 mb-4">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
-          </label>
-        )}
-        <label className="block">
-          <span className="text-sm font-medium text-paper/60 mb-1.5 block">Password</span>
-          <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
-            <Lock className="w-4 h-4 text-paper/30" />
-            <input
-              type="password"
-              required
-              minLength={6}
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="At least 6 characters"
-              className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
-            />
-          </div>
-        </label>
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full bg-sunset hover:bg-sunset-dark disabled:opacity-60 text-ink-fixed font-semibold text-sm py-3 rounded-lg transition-colors"
-        >
-          {loading ? "Creating account…" : "Create account"}
-        </button>
-      </form>
+          )}
 
-      <p className="text-center text-sm text-paper/50 mt-6">
-        Already have an account?{" "}
-        <Link to="/login" className="text-teal hover:text-teal-dark">Log in</Link>
-      </p>
+          <form className="space-y-4" onSubmit={handleSubmit}>
+            <label className="block">
+              <span className="text-sm font-medium text-paper/60 mb-1.5 block">Full name</span>
+              <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
+                <User className="w-4 h-4 text-paper/30" />
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Your name"
+                  className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
+                />
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-sm font-medium text-paper/60 mb-1.5 block">Home country</span>
+              <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
+                <Globe2 className="w-4 h-4 text-paper/30" />
+                <select
+                  required
+                  value={countryCode}
+                  onChange={(event) => setCountryCode(event.target.value)}
+                  className="bg-ink-900 text-paper text-sm py-2.5 w-full focus:outline-none"
+                >
+                  {countries.map((country) => (
+                    <option key={country.country_code} value={country.country_code}>{country.name}</option>
+                  ))}
+                </select>
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-sm font-medium text-paper/60 mb-1.5 block">Email</span>
+              <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
+                <Mail className="w-4 h-4 text-paper/30" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
+                />
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-sm font-medium text-paper/60 mb-1.5 block">Password</span>
+              <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
+                <Lock className="w-4 h-4 text-paper/30" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
+                />
+              </div>
+            </label>
+            <label className="block">
+              <span className="text-sm font-medium text-paper/60 mb-1.5 block">Confirm password</span>
+              <div className="flex items-center gap-2 bg-ink-900 border border-ink-700 rounded-lg px-3 focus-within:border-teal">
+                <Lock className="w-4 h-4 text-paper/30" />
+                <input
+                  type="password"
+                  required
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                  placeholder="••••••••"
+                  className="bg-transparent text-paper text-sm py-2.5 w-full focus:outline-none placeholder:text-paper/30"
+                />
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2 text-sm text-paper/50">
+              <input type="checkbox" required className="mt-0.5 accent-sunset" />
+              I agree to the Terms of Service and Privacy Policy.
+            </label>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full bg-sunset hover:bg-sunset-dark disabled:opacity-60 text-ink-fixed font-semibold text-sm py-3 rounded-lg transition-colors"
+            >
+              {loading ? "Creating account…" : "Create account"}
+            </button>
+          </form>
+
+          <GoogleSignInButton text="signup_with" disabled={loading} onCredential={handleGoogle} onError={setError} />
+
+          <div className="my-6"><RouteLine className="w-full h-3" color="#1A4358" /></div>
+
+          <p className="text-center text-sm text-paper/50">
+            Already have an account?{" "}
+            <Link to="/login" className="text-sunset font-medium hover:text-sunset-dark">
+              Log in
+            </Link>
+          </p>
     </AuthLayout>
   );
 }

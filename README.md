@@ -6,10 +6,7 @@ builds a day-by-day itinerary with real attractions, transport between them,
 hotel options, a weather outlook and a running budget — then keeps the whole
 trip in one place while you take it.
 
-Built as a MERN-stack project for CSE 327: Software Engineering (Section 07,
-Fall 2026).
-
-**Authors:** Quazi Md Sadman · Moontashir Azim
+Built as a MERN-stack project for CSE482L.
 
 | | |
 |---|---|
@@ -17,7 +14,6 @@ Fall 2026).
 | **Backend** | Node.js, Express 5, MongoDB (Mongoose) |
 | **Auth** | JWT + bcrypt, with emailed one-time codes for password reset |
 | **AI** | Groq / Claude / OpenAI, tried in order — all optional |
-| **Payments** | SSLCommerz (sandbox or live), optional |
 
 ---
 
@@ -28,120 +24,147 @@ Fall 2026).
 | Register, log in, reset a forgotten password by emailed code | `/login`, `/register`, `/forgot-password` |
 | Plan a trip — destination, dates, party size, budget, interests | `/plan` |
 | Live cost estimate while you fill the form, before the trip exists | `/plan` |
-| AI itinerary, day by day, with a drag-and-drop schedule | `/itinerary` |
+| AI itinerary, day by day, with an editable schedule | `/itinerary` |
 | Pick your own attractions and have the plan route around them | `/attractions` |
 | Browse and compare destinations, with best-time-to-visit climate data | `/destinations` |
-| Buses, trains, launches and flights between cities, booked and paid online | `/booking` |
-| Map view with route variants, journey legs and per-day pins | `/map` |
-| Hotels with rates for the trip's own stay, and room booking | `/hotels` |
+| Journey planning — buses, trains, launches and flights between cities | `/booking` |
+| Map view with route polylines and per-day pins | `/map` |
+| Hotels with real rates for the trip's own stay, and booking | `/hotels` |
 | Budget tracker — planned vs. actual, per category | `/budget` |
-| Weather outlook per day, with rainy-day swaps for outdoor plans | `/itinerary`, `/weather` |
-| Travel documents and a packing list built from the destination and season | `/documents` |
-| Chat assistant that answers questions and edits the plan | `/chat` |
-| Community posts and attraction reviews, with reporting | `/community` |
-| Share a trip with companions, confirm it and email the plan as a PDF | `/itinerary` |
+| Weather outlook per day, with rainy-day swaps for outdoor plans | `/itinerary` |
+| Packing list generated from the destination, season and trip length | `/documents` |
+| Travel documents, chat assistant, community posts and reviews | `/documents`, `/chat`, `/community` |
 | Printable trip sheet | `/itinerary/print` |
-| Notifications for departures, weather, budget and bookings | the bell in the header |
-| Account settings, dark mode and five interface languages | `/settings`, the header |
-| Admin API — users, content, moderation, catalogue, analytics | `/api/admin` |
+| Admin dashboard — users, content, moderation, analytics | `/admin` |
+| Multi-currency display and five UI languages | everywhere |
 
 ### Everything is database-backed
 
-Weather forecasts, climate normals, routes, nearby places, hotels and rate
-cards, transport, flight schedules, cost benchmarks, packing rules, chat
-intents and UI translations all live in MongoDB. External providers stay
-available as an *enrichment* path — an LLM drafting a plan, a live fare API
-improving on a seeded schedule — never as a hard dependency. **The app runs
-with no third-party API keys at all.**
+The proposal names six external integrations (OpenWeather, OpenRouteService,
+Overpass, Travelpayouts, Cloudinary, an LLM). Depending on them at request
+time means free-tier quotas, a network dependency during a demo, and answers
+that change between runs.
+
+So all of that data lives in MongoDB instead — **34 collections, ~6,600
+documents**: weather forecasts, climate normals, routes, nearby places,
+hotels and rate cards, flight schedules, cost benchmarks, packing rules,
+chat intents and UI translations. External providers stay available as an
+*enrichment* path — an LLM refining a plan the template engine already
+produced, or a live fare API improving on a seeded schedule — never as a
+hard dependency. **The app runs with no third-party API keys at all.**
 
 ---
 
 ## Repository layout
 
 ```
-TourGenie/
+TourGenie-AI/
 ├── tourgenie-ai/       React frontend (Vite)
-├── tourgenie-server/   Express API, MongoDB models, seeds, services and tests
-├── api/index.js        Vercel serverless entry for the API
-└── vercel.json         One Vercel project for client and API
+└── tourgenie-server/   Express API + MongoDB models, seeds and services
 ```
 
-More detail: [frontend](tourgenie-ai/README.md) ·
-[backend](tourgenie-server/README.md) ·
+Each has its own README with more detail:
+[frontend](tourgenie-ai/README.md) · [backend](tourgenie-server/README.md) ·
 [database schema](tourgenie-server/docs/DATABASE.md)
 
 ---
 
 ## Quick start
 
-You need Node.js 20.19+ (or 22.12+) and a MongoDB connection string (a free
-Atlas M0 cluster is plenty).
+You need Node.js 20+ and a MongoDB connection string (a free Atlas M0 cluster
+is plenty — the backend README walks through creating one).
 
-1. Install both apps from the repository root:
+### 1. Backend
 
-   ```sh
-   npm run install:all
-   ```
+```bash
+cd tourgenie-server
+cp .env.example .env      # then set MONGODB_URI and JWT_SECRET
+npm install
+npm run seed:fresh        # loads all 34 collections
+npm run dev               # http://localhost:5000
+```
 
-2. Copy `tourgenie-server/.env.example` to `tourgenie-server/.env` and set
-   `MONGODB_URI` and a private `JWT_SECRET`.
+Check it came up: <http://localhost:5000/api/health>
 
-3. Load the catalogue and the demo accounts:
+### 2. Frontend
 
-   ```sh
-   npm run seed --prefix tourgenie-server
-   ```
+```bash
+cd tourgenie-ai
+cp .env.example .env      # VITE_API_URL=http://localhost:5000/api
+npm install
+npm run dev               # http://localhost:5173
+```
 
-4. Start the API and the client in two terminals:
-
-   ```sh
-   npm run dev:server
-   npm run dev:client
-   ```
-
-   The API answers at <http://localhost:5000/api/health>; open the Vite URL
-   the client prints.
-
-### Demo accounts
+### 3. Log in
 
 | Role | Email | Password |
 |---|---|---|
-| Owner (admin) | `admin@tourgenie.ai` | `Admin123!` |
+| Admin | `admin@tourgenie.ai` | `Admin123!` |
 | Traveller | `moontashir@tourgenie.ai` | `Traveler123!` |
+| Traveller | `sadman@tourgenie.ai` | `Traveler123!` |
 
-Seed credentials for a coursework database — change them before anything is
-exposed publicly.
+Seed credentials for a coursework database — change them before this is
+exposed anywhere public.
 
 ---
 
 ## Configuration
 
-Everything except the database and the JWT secret is optional. Without a key,
-the matching feature falls back to seeded data and the UI says so.
+Everything below is optional. Without a key, the matching feature falls back
+to seeded data and the UI labels it as such.
 
 | Variable | What it unlocks |
 |---|---|
 | `MONGODB_URI`, `JWT_SECRET` | **Required.** Database and token signing |
-| `GROQ_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | AI itinerary generation and chat plan edits; tried in that order |
-| `TRAVELPAYOUTS_API_KEY` / `IGNAV_API_KEY` | Real flight fares |
-| `MAIL_USER`, `MAIL_PASS` | Password-reset codes, trip confirmations and share invitations by email |
-| `SSLCZ_STORE_ID`, `SSLCZ_STORE_PASSWD`, `SSLCZ_IS_LIVE`, `PUBLIC_API_URL` | Card and mobile-wallet payments; bookings stay demonstration reservations without them |
-| `CLOUDINARY_*` | Place photographs |
-| `TRUST_PROXY` | Set to `1` behind Vercel or another proxy so rate limits see the visitor's address |
+| `GROQ_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | AI itinerary generation and the chat assistant; tried in that order |
+| `TRAVELPAYOUTS_API_KEY` / `IGNAV_API_KEY` | Real flight fares instead of seeded schedules |
+| `OPENWEATHER_API_KEY` | Live forecasts instead of the seeded 180-day window |
+| `OPENROUTESERVICE_API_KEY` | Live route geometry |
+| `MAIL_USER`, `MAIL_PASS` | Sends password-reset codes by email (see below) |
 
-### Email
+### Password reset email
 
-Mail goes out over Gmail SMTP. `MAIL_PASS` must be a Google
+Reset codes go out over Gmail SMTP. `MAIL_PASS` must be a Google
 [App Password](https://myaccount.google.com/apppasswords), not the account
-password. Leave `MAIL_USER` and `MAIL_PASS` blank and nothing is sent: the
-server logs the email instead and, outside production, the reset page shows the
-code so the flow still works offline.
+password — Gmail's SMTP rejects the latter. Two-Step Verification has to be on
+for the account before App Passwords can be created.
 
-### Payments without a merchant account
+Leave `MAIL_USER` and `MAIL_PASS` blank and nothing is sent: the server logs
+the email and the API returns the code in its response, so the flow stays
+testable offline in development. That fallback is disabled when
+`NODE_ENV=production`.
 
-`npm run demo:gateway --prefix tourgenie-server` starts a local stand-in for
-SSLCommerz, and `npm run dev:demo-pay --prefix tourgenie-server` starts the API
-pointed at it, so the whole pay-and-confirm flow can be tried offline.
+The code is six digits, valid for **two minutes**, and only its bcrypt hash is
+stored. A new one can be requested every 30 seconds, five times per 15 minutes
+per address, and each code survives five wrong guesses. Whether an account
+exists for a given email is never revealed.
+
+---
+
+## API surface
+
+| Area | Routes |
+|---|---|
+| Auth | `/api/auth/register`, `/login`, `/me`, `/forgot-password`, `/verify-otp`, `/reset-password` |
+| Trips | `/api/trips` (CRUD), `/api/trips/estimate` |
+| Itinerary | `/api/trips/:tripId/itinerary`, `.../generate`, `.../:itemId/transport` |
+| Destinations | `/api/destinations`, `/:idOrSlug`, `/:idOrSlug/climate`, `/compare` |
+| Journey & routes | `/api/trips/:tripId/route`, `/api/routes`, `/api/routes/options` |
+| Transport & flights | `/api/transport`, `/api/flights` |
+| Hotels | `/api/hotels`, `/:id/availability`, `/:id/select`, `/api/hotel-bookings` |
+| Bookings | `/api/bookings` |
+| Budget & expenses | `/api/trips/:tripId/budget`, `/expenses` |
+| Weather | `/api/trips/:tripId/weather`, `/weather-swap` |
+| Packing | `/api/trips/:tripId/packing-list` |
+| Attractions & nearby | `/api/attractions`, `/api/nearby` |
+| Chat | `/api/chat/session`, `/messages`, `/quick-actions` |
+| Community & reviews | `/api/community-posts`, `/api/reviews` |
+| Notifications | `/api/notifications` |
+| Reference | `/api/reference/currencies`, `/expense-categories`, `/languages`, `/translations/:lang` |
+| Admin | `/api/admin/*` |
+
+Protected routes expect `Authorization: Bearer <token>` from the login
+response. Admin routes additionally require `role: "admin"`.
 
 ---
 
@@ -152,12 +175,10 @@ pointed at it, so the whole pay-and-confirm flow can be tried offline.
 | Command | What it does |
 |---|---|
 | `npm run dev` | API with file watching |
-| `npm run seed` | Catalogue, demo accounts and content; safe to rerun |
-| `npm run seed:catalog` | Reference data only |
-| `npm run seed:demo` | Demo accounts and content only |
-| `npm run seed:weather` | Refresh climate normals and the forecast window |
+| `npm run seed` | Refresh reference data, keep real user accounts |
+| `npm run seed:fresh` | Drop all 34 collections, then reseed |
+| `npm run seed:reference` | Reference data only — no demo users or trips |
 | `npm run db:verify` | One query per feature; prints pass/fail and a collection census |
-| `npm test` | API tests; each suite uses and drops its own database |
 
 **Frontend** (`tourgenie-ai`)
 
@@ -169,24 +190,17 @@ pointed at it, so the whole pay-and-confirm flow can be tried offline.
 
 ---
 
-## Deploying to Vercel
+## Design system
 
-The repository root is one Vercel project: `vercel.json` builds the client into
-`tourgenie-ai/dist` and serves the API from `api/index.js` under `/api`, on the
-same origin, so the client needs no API URL.
-
-1. Import the repository in Vercel with the root directory left as `/`.
-2. Add the environment variables above (at least `MONGODB_URI`, `JWT_SECRET`,
-   `CLIENT_URL` set to the deployed address, and `TRUST_PROXY=1`).
-3. In MongoDB Atlas, allow connections from anywhere (`0.0.0.0/0`), since
-   Vercel functions have no fixed address.
-4. Deploy, then run the seed once from your machine against the same
-   `MONGODB_URI`.
+Colours, type (Fraunces / Inter / IBM Plex Mono) and the dotted "route-line"
+motif live in `tourgenie-ai/tailwind.config.js` and
+`src/components/RouteLine.jsx`. Reuse them for new pages so the app stays
+visually consistent.
 
 ---
 
 ## Course project
 
-CSE 327, Section 07, Fall 2026. Not a production service — the seeded
-accounts, demo content and the mailbox used for codes are placeholders for a
-real deployment.
+CSE482L, North South University. Not a production service — the seeded
+accounts, demo content and the personal mailbox used for reset codes are all
+placeholders for a real deployment.

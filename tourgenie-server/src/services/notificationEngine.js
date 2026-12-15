@@ -32,6 +32,8 @@ import CommunityPost from "../models/CommunityPost.js";
 import Review from "../models/Review.js";
 import ItineraryItem from "../models/ItineraryItem.js";
 import WeatherForecast from "../models/WeatherForecast.js";
+import Destination from "../models/Destination.js";
+import VisaGuide from "../models/VisaGuide.js";
 
 const DAY_MS = 86400000;
 const HOUR_MS = 3600000;
@@ -51,6 +53,7 @@ const PREFERENCE_BY_TYPE = {
   review: "notify_departure", // trip_completed rides the departure switch
   weather: "notify_weather",
   budget: "notify_budget",
+  visa: "notify_visa",
 };
 
 function utcDay(value) {
@@ -277,6 +280,43 @@ function scheduleHeldContent(templates, held, out) {
   }
 }
 
+// FR-25.10 — 30-day departure reminder for international trips while the visa
+// checklist is not marked done. Includes the official portal link when available.
+function scheduleVisaReminders(templates, trip, userCountryCode, now, context, out) {
+  const template = templates.find((t) => t.trigger.event === "visa_reminder");
+  if (!template) return;
+
+  const offsetHours = template.trigger.offset_hours || 720;
+  const hoursToStart = (new Date(trip.start_date) - now) / HOUR_MS;
+  if (hoursToStart <= 0 || hoursToStart > offsetHours) return;
+  if (trip.visa_progress?.status === "done") return;
+
+  const destCode = (
+    trip.country_code ||
+    context.destCountryById.get(String(trip.destination_id)) ||
+    ""
+  ).toUpperCase();
+  const natCode = String(userCountryCode || "BD").toUpperCase();
+  if (!destCode || destCode === natCode) return;
+
+  const guide =
+    context.visaGuideMap.get(`${destCode}|${natCode}`) ||
+    context.visaGuideMap.get(`${destCode}|*`) ||
+    null;
+  if (guide?.visa_required === "no") return;
+
+  out.push(makeNotification(template, {
+    userId: trip.user_id,
+    tripId: trip._id,
+    vars: {
+      ...baseVars(trip),
+      days: Math.max(1, Math.ceil(hoursToStart / 24)),
+      destination_country_code: destCode,
+      official_url: guide?.official_url || "the destination's official government visa portal",
+    },
+  }));
+}
+
 // Document expiry is user-scoped rather than trip-scoped, so the template
 // code carries the document id to keep one row per document per rule.
 function scheduleDocuments(templates, userId, now, documents, out) {
@@ -313,12 +353,15 @@ function scheduleDocuments(templates, userId, now, documents, out) {
 async function loadContext(userId, trips, templates, now) {
   const tripIds = trips.map((t) => t._id);
   const wantsWeather = templates.some((t) => t.trigger.event === "daily_weather_check");
+  const wantsVisa = templates.some((t) => t.trigger.event === "visa_reminder");
   const documentThresholds = templates
     .filter((t) => t.trigger.event === "document_expiring")
     .map((t) => t.trigger.threshold)
     .filter((n) => n != null);
 
-  const [items, expenses, bookings, hotelBookings, documents, posts, reviews] = await Promise.all([
+  const destIds = [...new Set(trips.map((t) => t.destination_id).filter(Boolean).map(String))];
+
+  const [items, expenses, bookings, hotelBookings, documents, posts, reviews, tripDests, visaGuides] = await Promise.all([
     wantsWeather && tripIds.length
       ? ItineraryItem.find({ trip_id: { $in: tripIds } }).select("trip_id day city").lean()
       : [],
@@ -352,6 +395,14 @@ async function loadContext(userId, trips, templates, now) {
     templates.some((t) => t.trigger.event === "content_held")
       ? Review.find({ user_id: userId, moderation_status: "pending" })
           .select("user_id comment created_at")
+          .lean()
+      : [],
+    wantsVisa && destIds.length
+      ? Destination.find({ _id: { $in: destIds } }).select("country_code").lean()
+      : [],
+    wantsVisa
+      ? VisaGuide.find({ is_published: true, is_active: true, deleted_at: null })
+          .select("destination_country_code nationality_code official_url visa_required")
           .lean()
       : [],
   ]);
@@ -400,7 +451,22 @@ async function loadContext(userId, trips, templates, now) {
     ...reviews.map((r) => ({ ...r, kind: "review", content: r.comment })),
   ];
 
-  return { citiesByTrip, forecastsByCity, spentByTrip, confirmedByTrip, cancelled, documents, held };
+  const destCountryById = new Map((tripDests || []).map((d) => [String(d._id), d.country_code]));
+  const visaGuideMap = new Map(
+    (visaGuides || []).map((g) => [`${g.destination_country_code}|${g.nationality_code}`, g])
+  );
+
+  return {
+    citiesByTrip,
+    forecastsByCity,
+    spentByTrip,
+    confirmedByTrip,
+    cancelled,
+    documents,
+    held,
+    destCountryById,
+    visaGuideMap,
+  };
 }
 
 /**
@@ -410,7 +476,7 @@ async function loadContext(userId, trips, templates, now) {
 export async function sweepNotifications(userId, { now = new Date() } = {}) {
   const [allTemplates, user] = await Promise.all([
     NotificationTemplate.find({ is_active: true }).lean(),
-    User.findById(userId).select("preferences").lean(),
+    User.findById(userId).select("preferences country_code").lean(),
   ]);
   if (allTemplates.length === 0) return 0;
 
@@ -434,6 +500,7 @@ export async function sweepNotifications(userId, { now = new Date() } = {}) {
     scheduleWeather(templates, trip, now, context.forecastsByCity, context.citiesByTrip, pending);
     scheduleBudget(templates, trip, context.spentByTrip, pending);
     scheduleLifecycle(templates, trip, context.confirmedByTrip, pending);
+    scheduleVisaReminders(templates, trip, user?.country_code, now, context, pending);
   }
   scheduleCancelledBookings(templates, context.cancelled, tripsById, pending);
   scheduleHeldContent(templates, context.held, pending);

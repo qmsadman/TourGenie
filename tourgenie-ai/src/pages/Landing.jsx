@@ -2,9 +2,9 @@ import { Link } from "react-router-dom";
 import {
   Search,
   Sparkles,
-  Compass,
-  LockKeyhole,
-  MapPinned,
+  Route as RouteIcon,
+  Wallet,
+  CloudSun,
   ShieldCheck,
   ArrowRight,
   Star,
@@ -16,26 +16,32 @@ import Reveal from "../components/ui/Reveal";
 
 const features = [
   {
-    icon: Compass,
-    title: "A clear place to start",
-    desc: "The home page introduces TourGenie and helps you get to your account.",
+    icon: Sparkles,
+    title: "AI day-by-day itineraries",
+    desc: "Tell it your budget and interests — get a complete, editable plan built from a curated attractions database.",
   },
   {
-    icon: LockKeyhole,
-    title: "One simple login",
-    desc: "Sign in once to reach the trips saved to your account.",
+    icon: RouteIcon,
+    title: "Optimized routes",
+    desc: "Fastest paths between every stop, mapped with OpenStreetMap and refined for however you're travelling.",
   },
   {
-    icon: MapPinned,
-    title: "Your trips at a glance",
-    desc: "The dashboard shows each saved trip's destination, dates, and travelers.",
+    icon: Wallet,
+    title: "Budget & expense tracking",
+    desc: "A categorized estimate up front, then a running log so actual spending never surprises you mid-trip.",
+  },
+  {
+    icon: CloudSun,
+    title: "Weather-aware packing",
+    desc: "A packing checklist generated from the forecast and your planned activities — nothing forgotten.",
   },
 ];
 
 const steps = [
-  { n: "1", title: "Start at home", desc: "Get a quick introduction to the TourGenie app." },
-  { n: "2", title: "Log in", desc: "Use your account to continue securely." },
-  { n: "3", title: "Review your trips", desc: "See saved destinations, dates, and traveler counts on your dashboard." },
+  { n: "1", title: "Tell us the trip", desc: "Origin, destination, dates, budget, and what you're into." },
+  { n: "2", title: "AI builds the plan", desc: "A day-by-day itinerary, hotel picks, and an optimized route." },
+  { n: "3", title: "Refine by chatting", desc: "\"Make it cheaper\" or \"add a day\" — the plan updates instantly." },
+  { n: "4", title: "Travel, tracked", desc: "Documents, expenses, and packing all stay with the trip." },
 ];
 
 export default function Landing() {
@@ -63,8 +69,9 @@ export default function Landing() {
               coming back — <span className="text-sunset italic">planned</span>.
             </h1>
             <p className="text-paper/70 text-lg mt-6 max-w-lg leading-relaxed">
-              TourGenie gives you a clear starting point for your travel plans
-              and a dashboard to keep saved trip details close at hand.
+              TourGenie AI turns a destination and a budget into a complete
+              trip: itinerary, route, hotel, and expenses, in one place
+              instead of six tabs.
             </p>
 
             <form className="mt-10 bg-ink-800/90 backdrop-blur border border-ink-700 rounded-2xl p-2 flex flex-col sm:flex-row gap-2 max-w-xl focus-within:border-teal/50 transition-colors">
@@ -77,10 +84,10 @@ export default function Landing() {
                 />
               </div>
               <Link
-                to="/login"
+                to="/plan"
                 className="bg-sunset hover:bg-sunset-dark text-ink-fixed font-semibold text-sm px-5 py-3 rounded-xl flex items-center justify-center gap-2 transition hover:shadow-glow shrink-0 active:scale-[0.98]"
               >
-                Log in to get started <ArrowRight className="w-4 h-4" />
+                Plan My Trip with AI <ArrowRight className="w-4 h-4" />
               </Link>
             </form>
 
@@ -140,10 +147,10 @@ export default function Landing() {
           <Reveal>
             <p className="text-xs font-semibold tracking-wide uppercase text-teal mb-3">How it works</p>
             <h2 className="font-display text-3xl md:text-4xl text-ink-900 mb-14 max-w-xl">
-              Three simple pages to reach your saved trips.
+              Four steps, and the plan is already better than the one you'd have made alone.
             </h2>
           </Reveal>
-          <Reveal stagger className="relative grid md:grid-cols-3 gap-10">
+          <Reveal stagger className="relative grid md:grid-cols-4 gap-10">
             <div className="hidden md:block absolute top-6 left-0 right-0">
               <RouteLine className="w-full h-4" color="#1C8C82" />
             </div>
@@ -160,19 +167,20 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* Dashboard teaser */}
+      {/* Trust / community teaser */}
       <section className="max-w-6xl mx-auto px-6 py-24 grid md:grid-cols-2 gap-12 items-center">
         <Reveal>
-          <p className="text-xs font-semibold tracking-wide uppercase text-teal mb-3">Your dashboard</p>
+          <p className="text-xs font-semibold tracking-wide uppercase text-teal mb-3">Community</p>
           <h2 className="font-display text-3xl text-ink-900 mb-4">
-            Keep your saved trips together.
+            Real trips, reviewed by real travelers.
           </h2>
           <p className="text-ink-600 leading-relaxed mb-6">
-            Sign in to see trip destinations, travel dates, and traveler counts
-            in one place.
+            Every attraction and hotel carries ratings and notes from
+            travelers who've actually been — read before you go, then post
+            your own once you're back.
           </p>
-          <Link to="/login" className="inline-flex items-center gap-2 text-teal-dark font-semibold text-sm hover:gap-3 transition-[gap] duration-base ease-tg-out">
-            Go to your dashboard <ArrowRight className="w-4 h-4" />
+          <Link to="/community" className="inline-flex items-center gap-2 text-teal-dark font-semibold text-sm hover:gap-3 transition-[gap] duration-base ease-tg-out">
+            Browse the community <ArrowRight className="w-4 h-4" />
           </Link>
         </Reveal>
         <Reveal className="relative">
@@ -182,8 +190,8 @@ export default function Landing() {
               {[...Array(5)].map((_, i) => <Star key={i} className="w-4 h-4 fill-gold" />)}
             </div>
             <p className="text-ink-900/80 leading-relaxed mb-4 font-display text-lg italic">
-              "I can quickly check where we're going, when we're leaving, and
-              who's traveling with me."
+              "The AI itinerary nailed the sunset timing at Laboni Beach —
+              genuinely better than the plan I made myself last year."
             </p>
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-full bg-gradient-to-br from-teal to-teal-dark text-paper-fixed flex items-center justify-center text-xs font-bold">FR</div>
@@ -197,17 +205,17 @@ export default function Landing() {
       <section className="theme-ink bg-ink-900 bg-ink-glow relative overflow-hidden">
         <div className="max-w-6xl mx-auto px-6 py-20 text-center relative z-10">
           <ShieldCheck className="w-8 h-8 text-sunset mx-auto mb-5" strokeWidth={1.5} />
-            <h2 className="font-display text-3xl md:text-4xl text-paper mb-4">
-            Your trips, in one dashboard.
+          <h2 className="font-display text-3xl md:text-4xl text-paper mb-4">
+            Your next trip is a form away.
           </h2>
           <p className="text-paper/60 max-w-md mx-auto mb-8">
-            Log in to view the trips saved to your account.
+            Free to plan. Mock bookings only — no card required.
           </p>
           <Link
-            to="/login"
+            to="/register"
             className="inline-flex items-center gap-2 bg-sunset hover:bg-sunset-dark text-ink-fixed font-semibold px-6 py-3 rounded-full transition-colors"
           >
-            Go to login <ArrowRight className="w-4 h-4" />
+            Create your free account <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
       </section>
