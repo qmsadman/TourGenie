@@ -1,0 +1,80 @@
+# Runs every test on every push and pull request, so the result shows as a
+# green tick or a red cross next to each commit and PR on GitHub.
+#
+#   server — Node's built-in test runner against a throwaway MongoDB that
+#            GitHub starts for the job. Each suite creates and drops its own
+#            database, so nothing here touches the real Atlas cluster.
+#   client — oxlint, the Vitest unit and component tests, and a production
+#            build, which catches a broken import before Vercel does.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/tourgenie_ci
+      JWT_SECRET: ci-only-secret-not-used-anywhere-else
+      NODE_ENV: test
+
+    defaults:
+      run:
+        working-directory: tourgenie-server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tourgenie-server/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+
+  client:
+    name: Client lint, tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: tourgenie-ai
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tourgenie-ai/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
