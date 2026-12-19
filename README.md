@@ -1,5 +1,7 @@
 # TourGenie AI
 
+[![CI](https://github.com/qmsadman/TourGenie/actions/workflows/ci.yml/badge.svg)](https://github.com/qmsadman/TourGenie/actions/workflows/ci.yml)
+
 An AI-assisted travel planner for Bangladesh and nearby destinations. Describe
 where you want to go, how long for and what you want to spend, and TourGenie
 builds a day-by-day itinerary with real attractions, transport between them,
@@ -187,6 +189,67 @@ response. Admin routes additionally require `role: "admin"`.
 | `npm run dev` | Vite dev server |
 | `npm run build` | Production build into `dist/` |
 | `npm run lint` | oxlint |
+| `npm test` | Vitest unit and component tests |
+| `npm run test:watch` | The same, re-running on every save |
+
+---
+
+## Testing
+
+Every push and pull request runs the whole suite on GitHub Actions
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); the badge at the top
+of this page shows the latest result on `main`.
+
+### Levels
+
+| Level | Tool | Where | What it covers |
+|---|---|---|---|
+| **Unit** | `node:test` | `tourgenie-server/test/unit/` | The trip cost model (rooms per party, nights, per-seat and per-vehicle fares, the budget breakdown) and the visa link policy (government domains, HTTPS only, private addresses refused, 90-day re-check) |
+| **Unit** | Vitest | `tourgenie-ai/src/lib/*.test.js` | Nights per city on a multi-city trip, taka axis labels, and the API client: Bearer token, error messages, and ending an expired session without mistaking a wrong password for one |
+| **Component** | Vitest + Testing Library | `tourgenie-ai/src/components/**/*.test.jsx` | `Button` (loading, disabled, rendered as a link) and `ProtectedRoute` (loading, signed out → login page, signed in) |
+| **Integration** | `node:test` over real HTTP | `tourgenie-server/test/*.test.js` | Each suite starts the real Express app on a random port against its own throwaway MongoDB database and calls the API the way the browser does: sign-up, sign-in and password reset; trips, itinerary and budget; hotels; chat and weather; community and moderation; the admin console; online payments against a stand-in SSLCommerz; trip sharing; visa guidance; flight de-duplication with a stubbed fare API |
+
+Every requirement-level suite names the functional requirement (FR-xx) it
+checks, so a failing test points straight at the SRS line it protects.
+
+### Running the tests
+
+```bash
+# Server — needs MONGODB_URI in tourgenie-server/.env. Each suite creates its
+# own database (tourgenie_authtest, tourgenie_paytest, ...) and drops it after,
+# so your real data is never touched.
+cd tourgenie-server
+npm test
+
+# Only the fast unit tests, no database needed
+npm run test:unit
+
+# Client — no server or database needed
+cd tourgenie-ai
+npm test
+```
+
+Against a remote Atlas cluster the server suites take a few minutes, because
+every suite builds its database over the network. On GitHub Actions they run
+against a local MongoDB container and finish much faster.
+
+### Known gaps (TODO tests)
+
+Some tests are marked `todo`. They run on every build and are listed in the
+output with a ⚠, but they don't fail it. Each one checks behaviour that the
+app should have and currently doesn't, so the gap stays visible until it is
+fixed. Removing the `todo` makes the test count once the code is fixed.
+
+| Suite | What is missing |
+|---|---|
+| `expenses` | An unknown expense category is accepted |
+| `expenses` | A client can set server-owned fields (`is_estimated`, `amount_bdt`) when logging an expense |
+| `expenses` | Deleting a trip leaves its expenses behind |
+| `chatWeather` | The "What if it rains?" quick action is answered with the budget |
+| `chatWeather` | "Make it cheaper" / "Add one more day" no longer edit the plan from chat |
+| `chatWeather` | The rainy-day swap can't be applied from chat |
+| `chatWeather` | The trip weather response no longer lists rainy days |
+| `chatWeather` | Chat messages over 1,000 characters are accepted |
 
 ---
 
